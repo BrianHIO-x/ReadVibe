@@ -11,6 +11,7 @@ import '../models/reader_bookmark.dart';
 import '../models/reader_note.dart';
 import '../models/reader_settings.dart';
 import '../repositories/reader_repositories.dart';
+import '../services/motion_service.dart';
 import '../services/pdf_renderer_service.dart';
 import '../models/search_match.dart';
 import '../services/storage_service.dart';
@@ -55,10 +56,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
   late final PdfReaderRepository _storage;
   late final PdfRendererGateway _renderer;
   final Map<String, Future<String>> _renderTasks = <String, Future<String>>{};
+  final Map<String, String> _readyPagePaths = <String, String>{};
+  final Map<String, Object> _pageErrors = <String, Object>{};
   final Map<int, TransformationController> _transformControllers =
       <int, TransformationController>{};
   final Set<int> _zoomedPages = <int>{};
   PageController? _pageController;
+  int? _resolvedPageCount;
+  int _cacheGeneration = 0;
   int _currentPage = 0;
   bool _ready = false;
   bool _chromeVisible = true;
@@ -78,7 +83,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
         PdfDisplayTheme.dark => ReaderThemeMode.dark,
       });
 
-  int get _pageCount => widget.book.pageCount ?? 0;
+  int get _pageCount => _resolvedPageCount ?? widget.book.pageCount ?? 0;
   String? get _sourcePath => widget.book.sourcePath;
 
   @override
@@ -106,22 +111,37 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       });
       return;
     }
+    if (_pageCount <= 0) {
+      try {
+        final resolved = await _renderer.getPageCount(sourcePath);
+        if (!mounted) return;
+        _resolvedPageCount = resolved;
+      } on Object catch (error, stackTrace) {
+        debugPrint('Failed to resolve PDF page count: $error');
+        debugPrintStack(stackTrace: stackTrace);
+        if (!mounted) return;
+        setState(() {
+          _pageController = PageController();
+          _fatalError = 'PDF 文件无法解析或已损坏';
+          _ready = true;
+        });
+        return;
+      }
+    }
     PdfReadingProgress? progress;
     Set<int> bookmarks = <int>{};
     Map<int, String> notes = <int, String>{};
     List<ReaderNote> richNotes = const <ReaderNote>[];
     var displayTheme = PdfDisplayTheme.original;
     try {
+      // Only fast local preferences gate the initial frame. Embedded PDFBox
+      // annotations are merged asynchronously after the first page renders so
+      // large scanned PDFs never stall before showing page content.
       final values = await Future.wait<Object?>([
         _storage.getPdfProgress(widget.book.id, pageCount: _pageCount),
         _storage.getPdfBookmarks(widget.book.id, _pageCount),
         _storage.getPdfNotes(widget.book.id, _pageCount),
         _storage.getPdfDisplayTheme(widget.book.id),
-        _renderer
-            .getTextAnnotations(sourcePath)
-            .catchError(
-              (Object _, StackTrace _) => const <PdfTextAnnotation>[],
-            ),
         _storage.getNotes(
           widget.book.id,
           isPdf: true,
@@ -132,20 +152,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       bookmarks = values[1] as Set<int>;
       notes = values[2] as Map<int, String>;
       displayTheme = values[3] as PdfDisplayTheme;
-      final embeddedAnnotations = values[4] as List<PdfTextAnnotation>;
-      richNotes = values[5] as List<ReaderNote>;
-      for (final annotation in embeddedAnnotations) {
-        if (annotation.pageIndex < 0 || annotation.pageIndex >= _pageCount) {
-          continue;
-        }
-        final existing = notes[annotation.pageIndex];
-        if (existing == null || existing.isEmpty) {
-          notes[annotation.pageIndex] = annotation.contents;
-        } else if (!existing.contains(annotation.contents) &&
-            !annotation.annotationId.startsWith('ReadVibe:')) {
-          notes[annotation.pageIndex] = '$existing\n${annotation.contents}';
-        }
-      }
+      richNotes = values[4] as List<ReaderNote>;
     } on Object catch (error, stackTrace) {
       debugPrint('Failed to load PDF state: $error');
       debugPrintStack(stackTrace: stackTrace);
@@ -153,6 +160,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     final requestedPage = widget.initialPage ?? progress?.pageIndex ?? 0;
     final page = _pageCount > 0 ? requestedPage.clamp(0, _pageCount - 1) : 0;
     if (!mounted) return;
+    final initialWidthPx = _estimatedViewportWidthPx();
     setState(() {
       _currentPage = page;
       _bookmarks = bookmarks;
@@ -162,7 +170,54 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       _pageController = PageController(initialPage: page);
       _ready = true;
     });
+    MotionService.holdFor(const Duration(milliseconds: 320));
+    WidgetsBinding.instance.scheduleFrame();
+    if (_pageCount > 0) {
+      final firstPageTask = _ensurePageLoaded(
+        page,
+        initialWidthPx,
+        preloadNeighbors: true,
+      );
+      unawaited(
+        firstPageTask
+            .catchError((Object _, StackTrace _) => '')
+            .whenComplete(() {
+              if (mounted) {
+                unawaited(_loadEmbeddedAnnotationsInBackground(sourcePath));
+              }
+            }),
+      );
+    }
     _scheduleChromeAutoHide();
+  }
+
+  Future<void> _loadEmbeddedAnnotationsInBackground(String sourcePath) async {
+    List<PdfTextAnnotation> embeddedAnnotations;
+    try {
+      embeddedAnnotations = await _renderer.getTextAnnotations(sourcePath);
+    } on Object {
+      return;
+    }
+    if (!mounted || _pageCount <= 0 || embeddedAnnotations.isEmpty) return;
+    final merged = Map<int, String>.of(_notes);
+    var changed = false;
+    for (final annotation in embeddedAnnotations) {
+      if (annotation.pageIndex < 0 || annotation.pageIndex >= _pageCount) {
+        continue;
+      }
+      final existing = merged[annotation.pageIndex];
+      if (existing == null || existing.isEmpty) {
+        merged[annotation.pageIndex] = annotation.contents;
+        changed = true;
+      } else if (!existing.contains(annotation.contents) &&
+          !annotation.annotationId.startsWith('ReadVibe:')) {
+        merged[annotation.pageIndex] = '$existing\n${annotation.contents}';
+        changed = true;
+      }
+    }
+    if (changed && mounted) {
+      setState(() => _notes = merged);
+    }
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -220,7 +275,15 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     if (controller == null || _pageCount <= 0) return;
     final target = page.clamp(0, _pageCount - 1);
     _transformControllers[_currentPage]?.value = Matrix4.identity();
-    if (animate && controller.hasClients) {
+    unawaited(
+      _ensurePageLoaded(
+        target,
+        _estimatedViewportWidthPx(),
+        preloadNeighbors: true,
+      ).catchError((Object _) => ''),
+    );
+    final shouldAnimate = animate && (target - _currentPage).abs() <= 1;
+    if (shouldAnimate && controller.hasClients) {
       await controller.animateToPage(
         target,
         duration: AppMotion.normal,
@@ -554,8 +617,19 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
           noteId: 'ReadVibe:${widget.book.id}:$syncPageIndex',
           contents: combinedSummary,
         );
-        _renderTasks.clear();
-        if (mounted) setState(() {});
+        _invalidateRenderedPages();
+        if (mounted) {
+          setState(() {});
+          if (_pageCount > 0) {
+            unawaited(
+              _ensurePageLoaded(
+                _currentPage,
+                _estimatedViewportWidthPx(),
+                preloadNeighbors: true,
+              ).catchError((Object _) => ''),
+            );
+          }
+        }
       } on Object catch (error, stackTrace) {
         debugPrint('Failed to embed PDF text annotation: $error');
         debugPrintStack(stackTrace: stackTrace);
@@ -876,30 +950,118 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     }
   }
 
-  Future<String> _pageImage(int pageIndex, int widthPx) {
+  int _normalizeRenderWidth(int widthPx) =>
+      ((widthPx.clamp(480, 4096)) / 120).round() * 120;
+
+  int _estimatedViewportWidthPx() {
+    final mq = MediaQuery.maybeOf(context);
+    if (mq != null && mq.size.width.isFinite && mq.size.width > 0) {
+      return _normalizeRenderWidth((mq.size.width * mq.devicePixelRatio).round());
+    }
+    final view = View.maybeOf(context);
+    if (view != null && view.physicalSize.width > 0) {
+      return _normalizeRenderWidth(view.physicalSize.width.round());
+    }
+    return 1440;
+  }
+
+  void _warmPageImage(String path) {
+    if (!mounted) return;
+    final stream = FileImage(File(path)).resolve(
+      createLocalImageConfiguration(context),
+    );
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (_, synchronousCall) {
+        stream.removeListener(listener);
+        if (!synchronousCall && mounted) {
+          MotionService.holdFor(const Duration(milliseconds: 240));
+          setState(() {});
+          WidgetsBinding.instance.scheduleFrame();
+        }
+      },
+      onError: (_, _) {
+        stream.removeListener(listener);
+      },
+    );
+    stream.addListener(listener);
+  }
+
+  Future<String> _ensurePageLoaded(
+    int pageIndex,
+    int widthPx, {
+    bool preloadNeighbors = false,
+  }) {
     final sourcePath = _sourcePath;
     if (sourcePath == null) {
       return Future<String>.error(const FormatException('PDF 文件路径无效'));
     }
-    final normalizedWidth = (widthPx / 120).round() * 120;
+    if (pageIndex < 0 || pageIndex >= _pageCount) {
+      return Future<String>.value('');
+    }
+    final normalizedWidth = _normalizeRenderWidth(widthPx);
     final key = '$pageIndex:$normalizedWidth';
+    final generation = _cacheGeneration;
+    final ready = _readyPagePaths.remove(key);
+    if (ready != null) {
+      _readyPagePaths[key] = ready;
+      if (preloadNeighbors) {
+        _preloadNeighbors(pageIndex, normalizedWidth);
+      }
+      return Future<String>.value(ready);
+    }
     final existing = _renderTasks.remove(key);
     if (existing != null) {
       _renderTasks[key] = existing;
+      if (preloadNeighbors) {
+        unawaited(
+          existing.then(
+            (_) {
+              if (mounted && generation == _cacheGeneration) {
+                _preloadNeighbors(pageIndex, normalizedWidth);
+              }
+            },
+            onError: (Object _) {},
+          ),
+        );
+      }
       return existing;
     }
 
+    _pageErrors.remove(key);
     late final Future<String> task;
     task = () async {
       try {
-        return await _renderer.renderPage(
+        final path = await _renderer.renderPage(
           filePath: sourcePath,
           pageIndex: pageIndex,
           widthPx: normalizedWidth,
         );
-      } on Object {
-        if (identical(_renderTasks[key], task)) _renderTasks.remove(key);
+        if (!mounted || generation != _cacheGeneration) return path;
+        _readyPagePaths.remove(key);
+        _readyPagePaths[key] = path;
+        while (_readyPagePaths.length > 18) {
+          _readyPagePaths.remove(_readyPagePaths.keys.first);
+        }
+        _warmPageImage(path);
+        MotionService.holdFor(const Duration(milliseconds: 240));
+        setState(() {});
+        WidgetsBinding.instance.scheduleFrame();
+        if (preloadNeighbors) {
+          _preloadNeighbors(pageIndex, normalizedWidth);
+        }
+        return path;
+      } on Object catch (error) {
+        if (mounted && generation == _cacheGeneration) {
+          _pageErrors[key] = error;
+          setState(() {});
+          WidgetsBinding.instance.scheduleFrame();
+        }
         rethrow;
+      } finally {
+        if (identical(_renderTasks[key], task)) {
+          _renderTasks.remove(key);
+        }
       }
     }();
     _renderTasks[key] = task;
@@ -907,6 +1069,41 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       _renderTasks.remove(_renderTasks.keys.first);
     }
     return task;
+  }
+
+  void _preloadNeighbors(int pageIndex, int normalizedWidth) {
+    if (!mounted || _pageCount <= 1) return;
+    final next = pageIndex + 1;
+    final prev = pageIndex - 1;
+    Future<void> chain = Future<void>.value();
+    if (next < _pageCount) {
+      chain = chain.then(
+        (_) => _ensurePageLoaded(
+          next,
+          normalizedWidth,
+        ).then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
+    if (prev >= 0) {
+      unawaited(
+        chain.then(
+          (_) => _ensurePageLoaded(
+            prev,
+            normalizedWidth,
+          ).then<void>((_) {}, onError: (Object _) {}),
+        ),
+      );
+    }
+  }
+
+  void _invalidateRenderedPages() {
+    for (final path in _readyPagePaths.values) {
+      unawaited(FileImage(File(path)).evict());
+    }
+    _cacheGeneration++;
+    _readyPagePaths.clear();
+    _pageErrors.clear();
+    _renderTasks.clear();
   }
 
   /// Per-page zoom tracking. While a page is zoomed in, horizontal drags must
@@ -949,6 +1146,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     if (widget.book.isPrivate) {
       unawaited(ReaderWindowController.setSecure(this, false));
     }
+    _cacheGeneration++;
+    _readyPagePaths.clear();
+    _pageErrors.clear();
     _renderTasks.clear();
     for (final controller in _transformControllers.values) {
       controller.dispose();
@@ -977,7 +1177,16 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     setState(() => _retryingPage = true);
     try {
       await _renderer.clearFileCache(_sourcePath!);
-      _renderTasks.clear();
+      _invalidateRenderedPages();
+      if (mounted && _pageCount > 0) {
+        unawaited(
+          _ensurePageLoaded(
+            pageIndex,
+            _estimatedViewportWidthPx(),
+            preloadNeighbors: pageIndex == _currentPage,
+          ).catchError((Object _) => ''),
+        );
+      }
     } on Object catch (error) {
       debugPrint('PDF render retry failed: $error');
       if (mounted) {
@@ -1087,58 +1296,91 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                       : null,
                   onPageChanged: (page) {
                     setState(() => _currentPage = page);
-                    _savePage(page);
+                    unawaited(_savePage(page));
+                    unawaited(
+                      _ensurePageLoaded(
+                        page,
+                        _estimatedViewportWidthPx(),
+                        preloadNeighbors: true,
+                      ).catchError((Object _) => ''),
+                    );
                   },
                   itemBuilder: (context, pageIndex) => LayoutBuilder(
                     builder: (context, constraints) {
-                      final widthPx =
-                          (constraints.maxWidth *
-                                  MediaQuery.devicePixelRatioOf(context))
-                              .round()
-                              .clamp(480, 4096);
-                      return FutureBuilder<String>(
-                        future: _pageImage(pageIndex, widthPx),
-                        builder: (context, snapshot) {
-                          if (snapshot.hasError) {
-                            return _buildError(
-                              '第 ${pageIndex + 1} 页无法渲染',
-                              allowDelete: true,
-                              onRetry: () => _retryPage(pageIndex),
-                            );
-                          }
-                          final path = snapshot.data;
-                          if (path == null) {
-                            return const Center(
-                              child: CircularProgressIndicator(),
-                            );
-                          }
-                          return ColoredBox(
-                            color: _pdfPageBackground,
-                            child: Padding(
-                              padding: const EdgeInsets.all(AppSpacing.sm),
-                              child: InteractiveViewer(
-                                transformationController:
-                                    _transformControllerFor(pageIndex),
-                                minScale: 1,
-                                maxScale: 5,
-                                boundaryMargin: const EdgeInsets.all(80),
-                                child: Center(
-                                  child: _applyPdfDisplayTheme(
-                                    Image.file(
-                                      File(path),
-                                      fit: BoxFit.contain,
-                                      filterQuality: FilterQuality.high,
-                                      errorBuilder: (_, _, _) => _buildError(
-                                        '页面图像读取失败',
-                                        onRetry: () => _retryPage(pageIndex),
-                                      ),
-                                    ),
-                                  ),
+                      if (!constraints.maxWidth.isFinite ||
+                          constraints.maxWidth <= 0) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      final normalizedWidth = _normalizeRenderWidth(
+                        (constraints.maxWidth *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .round(),
+                      );
+                      final key = '$pageIndex:$normalizedWidth';
+                      final readyPath = _readyPagePaths[key];
+                      final pageError = _pageErrors[key];
+                      if (readyPath == null &&
+                          pageError == null &&
+                          !_renderTasks.containsKey(key)) {
+                        unawaited(
+                          _ensurePageLoaded(
+                            pageIndex,
+                            normalizedWidth,
+                            preloadNeighbors: pageIndex == _currentPage,
+                          ).catchError((Object _) => ''),
+                        );
+                      }
+                      if (pageError != null) {
+                        return _buildError(
+                          '第 ${pageIndex + 1} 页无法渲染',
+                          allowDelete: true,
+                          onRetry: () => _retryPage(pageIndex),
+                        );
+                      }
+                      if (readyPath == null) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      return ColoredBox(
+                        color: _pdfPageBackground,
+                        child: Padding(
+                          padding: const EdgeInsets.all(AppSpacing.sm),
+                          child: InteractiveViewer(
+                            transformationController: _transformControllerFor(
+                              pageIndex,
+                            ),
+                            minScale: 1,
+                            maxScale: 5,
+                            boundaryMargin: const EdgeInsets.all(80),
+                            child: Center(
+                              child: Image.file(
+                                File(readyPath),
+                                key: ValueKey<String>(
+                                  '$key:$_cacheGeneration',
+                                ),
+                                gaplessPlayback: true,
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.high,
+                                frameBuilder: (
+                                  context,
+                                  child,
+                                  frame,
+                                  wasSynchronouslyLoaded,
+                                ) {
+                                  if (wasSynchronouslyLoaded || frame != null) {
+                                    return _applyPdfDisplayTheme(child);
+                                  }
+                                  return const Center(
+                                    child: CircularProgressIndicator(),
+                                  );
+                                },
+                                errorBuilder: (_, _, _) => _buildError(
+                                  '页面图像读取失败',
+                                  onRetry: () => _retryPage(pageIndex),
                                 ),
                               ),
                             ),
-                          );
-                        },
+                          ),
+                        ),
                       );
                     },
                   ),

@@ -33,6 +33,15 @@ class MotionService {
   static bool _fastRate = false;
   static Future<void> _commands = Future<void>.value();
 
+  @visibleForTesting
+  static void resetForTesting() {
+    _timer?.cancel();
+    _timer = null;
+    _holds.clear();
+    _fastRate = false;
+    _commands = Future<void>.value();
+  }
+
   /// Whether the system battery saver is on.
   static ValueListenable<bool> get powerSaveMode => _powerSaveMode;
 

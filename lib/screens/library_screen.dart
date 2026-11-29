@@ -1559,6 +1559,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       if (!mounted) return;
 
       if (readableBook.isPdf) {
+        coverImage?.dispose();
         final pushFuture = Navigator.of(context).push(
           restored
               ? PageRouteBuilder<void>(
@@ -1738,17 +1739,19 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     _openingBook = true;
     try {
-      final sourceRect = _rectForKey(coverKey);
+      final sourceRect = book.isPdf ? null : _rectForKey(coverKey);
       ui.Image? coverImage;
-      try {
-        final repaintBoundary = coverKey.currentContext?.findRenderObject();
-        if (repaintBoundary is RenderRepaintBoundary) {
-          coverImage = await repaintBoundary.toImage(
-            pixelRatio: math.min(View.of(context).devicePixelRatio, 2.0),
-          );
+      if (!book.isPdf) {
+        try {
+          final repaintBoundary = coverKey.currentContext?.findRenderObject();
+          if (repaintBoundary is RenderRepaintBoundary) {
+            coverImage = await repaintBoundary.toImage(
+              pixelRatio: math.min(View.of(context).devicePixelRatio, 2.0),
+            );
+          }
+        } on Object {
+          // Snapshot is a visual enhancement; failure shouldn't block opening.
         }
-      } on Object {
-        // Snapshot is a visual enhancement; failure shouldn't block opening.
       }
       if (!mounted) {
         coverImage?.dispose();

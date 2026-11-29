@@ -290,7 +290,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `library_screen.dart` | 书架页视图协调核心。委托 `PrivateShelfController`、`LibraryUpdateController` 与 `LibrarySelectionController`、`DataSafetyVaultService` 与 `ReadingSessionStore` 管理冷启动阅读恢复、防卸载自动增量同步、隐私锁与窗口安全、更新检查及多选批量操作，并承担外部来书串行接收与响应式书架布局。 |
 | `library_notes_screen.dart` | 跨书笔记总览页。按 `privateMode` 严格隔离普通“读书笔记”与“隐私笔记本”，提供统计看板、多维筛选、全文搜索、金句卡片生成与原书精准跳转。 |
 | `reader_screen.dart` | 文字阅读页库入口与核心状态（通过 `part` 拆分为 `lib/screens/reader/` 下的四个专职子文件），打开隐私书籍（`book.isPrivate`）时经 `ReaderWindowController.setSecure` 同步启用 `FLAG_SECURE`。承担冷启动/跨书笔记锚点恢复、正文划线集合渲染与点按响应、自定义选区工具栏与全部既有排版/翻页控制。 |
-| `pdf_reader_screen.dart` | PDF 阅读页。同步按 `book.isPrivate` 调用 `ReaderWindowController.setSecure`（并用其 `setKeepScreenOn` 取代 `wakelock_plus`）；加载进度、书签、笔记、显示主题与内嵌批注五源合并；`PageView` 翻页配双指缩放、进度滑杆、跳页对话框、书签笔记列表、大纲、双通道搜索（文本层或逐页 OCR）、本页文字面板、显示主题切换与源文件丢失兜底删除；渲染任务按 `页:宽度` 去重并限在途 18 个。 |
+| `pdf_reader_screen.dart` | PDF 阅读页。同步按 `book.isPrivate` 调用 `ReaderWindowController.setSecure`（并用其 `setKeepScreenOn` 取代 `wakelock_plus`）；先加载本地进度、书签、笔记与显示主题并即刻渲染首屏与预热邻页，再后台静默合并 PDF 内嵌批注，图像解码完成时主动唤醒帧刷新；`PageView` 翻页配双指缩放、进度滑杆、跨页直跳、书签笔记列表、大纲、双通道搜索（文本层或逐页 OCR）、本页文字面板、显示主题切换、缓存清理主动驱逐 `FileImage` 与源文件丢失兜底删除；渲染任务按 `页:宽度` 去重并限在途 18 个。 |
 
 ### lib/screens/reader/
 

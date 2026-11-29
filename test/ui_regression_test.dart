@@ -1,12 +1,21 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:readvibe/controllers/private_shelf_controller.dart';
+import 'package:readvibe/controllers/reader_window_controller.dart';
 import 'package:readvibe/models/book.dart';
 import 'package:readvibe/models/reader_note.dart';
 import 'package:readvibe/models/reader_settings.dart';
+import 'package:readvibe/screens/pdf_reader_screen.dart';
 import 'package:readvibe/services/data_safety_vault_service.dart';
 import 'package:readvibe/services/library_backup_service.dart';
+import 'package:readvibe/services/motion_service.dart';
+import 'package:readvibe/services/pdf_renderer_service.dart';
 import 'package:readvibe/services/private_shelf_lock.dart';
 import 'package:readvibe/services/reading_session_store.dart';
 import 'package:readvibe/services/storage_service.dart';
@@ -410,4 +419,152 @@ void main() {
     await tester.pumpAndSettle();
     expect(submitted, 'secret123');
   });
+
+  testWidgets(
+    'PdfReaderScreen renders initial page immediately without turning page even while annotations load',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.reset);
+      addTearDown(ReaderWindowController.resetForTesting);
+      addTearDown(MotionService.resetForTesting);
+
+      final tempDir = Directory.systemTemp.createTempSync('readvibe_pdf_open_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final pdfFile = File(p.join(tempDir.path, 'sample.pdf'))
+        ..writeAsBytesSync(utf8.encode('%PDF-1.4\n%%EOF'));
+      final pngFile = File(p.join(tempDir.path, 'page.png'))
+        ..writeAsBytesSync(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+          ),
+        );
+
+      final fakeGateway = _FakePdfRendererGateway(pngFile.path);
+      addTearDown(() {
+        if (!fakeGateway.annotationsCompleter.isCompleted) {
+          fakeGateway.annotationsCompleter.complete(const <PdfTextAnnotation>[]);
+        }
+      });
+
+      final book = Book(
+        id: 'pdf_test_book',
+        title: '扫描 PDF 首屏加载测试',
+        format: BookFormat.pdf,
+        chapters: const <Chapter>[],
+        chapterCount: 0,
+        importDate: DateTime(2026),
+        sourcePath: pdfFile.path,
+        pageCount: 5,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.theme,
+          home: PdfReaderScreen(
+            book: book,
+            initialPage: 2,
+            repository: StorageService(),
+            renderer: fakeGateway,
+          ),
+        ),
+      );
+
+      // Pump without any swipe or page turn while annotations remain blocked.
+      // Use runAsync so real dart:io File.exists() inside _loadProgress settles.
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (fakeGateway.renderedPages.length < 3 &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeGateway.annotationsCompleter.isCompleted, isFalse);
+      expect(fakeGateway.renderedPages, isNotEmpty);
+      expect(fakeGateway.renderedPages.first, 2);
+      expect(find.byType(Image), findsOneWidget);
+      expect(fakeGateway.renderedPages, containsAllInOrder(<int>[2, 3, 1]));
+
+      fakeGateway.annotationsCompleter.complete(const <PdfTextAnnotation>[]);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+      MotionService.resetForTesting();
+    },
+  );
+}
+
+class _FakePdfRendererGateway implements PdfRendererGateway {
+  _FakePdfRendererGateway(this.pngPath);
+
+  final String pngPath;
+  final Completer<List<PdfTextAnnotation>> annotationsCompleter =
+      Completer<List<PdfTextAnnotation>>();
+  final List<int> renderedPages = <int>[];
+
+  @override
+  Future<void> clearFileCache(String filePath) async {}
+
+  @override
+  Future<String> extractPageText({
+    required String filePath,
+    required int pageIndex,
+  }) async => '';
+
+  @override
+  Future<List<PdfOutlineEntry>> getOutline(String filePath) async =>
+      const <PdfOutlineEntry>[];
+
+  @override
+  Future<int> getPageCount(String filePath) async => 5;
+
+  @override
+  Future<List<PdfTextAnnotation>> getTextAnnotations(String filePath) =>
+      annotationsCompleter.future;
+
+  @override
+  Future<bool> isPasswordProtected(String filePath) async => false;
+
+  @override
+  Future<String> recognizePageText({
+    required String filePath,
+    required int pageIndex,
+  }) async => '';
+
+  @override
+  Future<String> renderPage({
+    required String filePath,
+    required int pageIndex,
+    required int widthPx,
+  }) async {
+    renderedPages.add(pageIndex);
+    return pngPath;
+  }
+
+  @override
+  Future<List<PdfTextSearchResult>> searchText({
+    required String filePath,
+    required String query,
+  }) async => const <PdfTextSearchResult>[];
+
+  @override
+  Future<void> syncTextNote({
+    required String filePath,
+    required int pageIndex,
+    required String noteId,
+    required String contents,
+  }) async {}
+
+  @override
+  Future<int> unlockPdf({
+    required String filePath,
+    required String password,
+  }) async => 5;
 }
