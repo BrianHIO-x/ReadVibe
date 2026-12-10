@@ -2,11 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/book.dart';
 import '../theme/app_motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_sheet.dart';
 import '../services/word_count_service.dart';
 import '../services/chinese_text.dart';
@@ -208,32 +210,56 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
                 decoration: InputDecoration(
                   hintText: '搜索章节名、卷名或序号',
                   prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: '清除目录搜索',
-                          onPressed: () {
-                            _searchController.clear();
-                            _updateSearch('');
-                          },
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                ),
-              ),
-            ),
-            if (_query.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                child: Text(
-                  _searchResults.isEmpty
-                      ? '没有匹配的章节'
-                      : '找到 ${_searchResults.length} 章',
-                  style: TextStyle(
-                    color: widget.colors.secondary,
-                    fontSize: 12,
+                  suffixIcon: AnimatedSwitcher(
+                    duration: AppMotion.fast,
+                    switchInCurve: AppMotion.controlCurve,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.72, end: 1.0)
+                            .animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: _query.isEmpty
+                        ? const SizedBox.shrink(key: ValueKey<bool>(false))
+                        : IconButton(
+                            key: const ValueKey<bool>(true),
+                            tooltip: '清除目录搜索',
+                            onPressed: () {
+                              _searchController.clear();
+                              _updateSearch('');
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          ),
                   ),
                 ),
               ),
+            ),
+            AppReveal(
+              visible: _query.isNotEmpty,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                child: _searchResults.isEmpty
+                    ? Text(
+                        '没有匹配的章节',
+                        style: TextStyle(
+                          color: widget.colors.secondary,
+                          fontSize: 12,
+                        ),
+                      )
+                    : AnimatedRollingNumber(
+                        value: _searchResults.length,
+                        prefix: '找到 ',
+                        suffix: ' 章',
+                        style: TextStyle(
+                          color: widget.colors.secondary,
+                          fontSize: 12,
+                        ),
+                      ),
+              ),
+            ),
             Divider(height: 1, color: widget.colors.border),
             Expanded(
               child: CustomScrollView(
@@ -340,7 +366,7 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
           leading: AnimatedRotation(
             turns: expanded ? 0.25 : 0,
             duration: AppMotion.control,
-            curve: AppMotion.standard,
+            curve: AppSpringCurve.bouncy,
             child: Icon(
               Icons.chevron_right,
               color: containsActive
@@ -365,7 +391,10 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
               color: widget.colors.secondary,
             ),
           ),
-          onTap: () => _toggleVolume(entry.id, expanded),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            _toggleVolume(entry.id, expanded);
+          },
         ),
       ),
     );

@@ -477,16 +477,24 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     }
   }
 
-  void _openChapter(int index) {
+  void _openChapter(int index, {bool keepOverlay = false}) {
     _pinnedReadingAnchor = null;
     if (_settings.readingMode == ReaderReadingMode.continuous) {
-      _switchContinuousChapter(index, startAtTop: true);
+      _switchContinuousChapter(
+        index,
+        startAtTop: true,
+        keepOverlay: keepOverlay,
+      );
     } else {
-      _switchChapter(index, startAtTop: true);
+      _switchChapter(index, startAtTop: true, keepOverlay: keepOverlay);
     }
   }
 
-  void _switchContinuousChapter(int index, {required bool startAtTop}) {
+  void _switchContinuousChapter(
+    int index, {
+    required bool startAtTop,
+    bool keepOverlay = false,
+  }) {
     if (index < 0 || index >= _book.chapters.length) return;
     _pinnedReadingAnchor = null;
     final currentSnapshot = _currentScrollSnapshot();
@@ -516,10 +524,16 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _resetContinuousMetrics();
     _setReaderState(() {
       _chapterIndex = index;
+      _scrubChapterIndex = null;
       _scrollController = nextController;
-      _showOverlay = false;
+      if (!keepOverlay) _showOverlay = false;
     });
-    _hideStatusBarForReader();
+    if (!keepOverlay) {
+      _hideStatusBarForReader();
+    } else {
+      _refreshCurrentBookmarkState();
+      _scheduleChromeAlignment();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       previousController.dispose();
     });
@@ -530,9 +544,17 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _requestContinuousRestore(targetProgress, offset: targetOffset);
   }
 
-  void _switchChapter(int index, {required bool startAtTop}) {
+  void _switchChapter(
+    int index, {
+    required bool startAtTop,
+    bool keepOverlay = false,
+  }) {
     if (_settings.readingMode == ReaderReadingMode.continuous) {
-      _switchContinuousChapter(index, startAtTop: startAtTop);
+      _switchContinuousChapter(
+        index,
+        startAtTop: startAtTop,
+        keepOverlay: keepOverlay,
+      );
       return;
     }
     if (index < 0 || index >= _book.chapters.length) {
@@ -544,9 +566,11 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
       // A table-of-contents pick lands here when it names the current chapter.
       // The sheet is already popped; dismiss the reader chrome too so every
       // directory jump returns to the same immersive state as other modes.
-      if (_showOverlay) {
+      if (!keepOverlay && _showOverlay) {
         _setReaderState(() => _showOverlay = false);
         _hideStatusBarForReader();
+      } else if (_scrubChapterIndex != null) {
+        _setReaderState(() => _scrubChapterIndex = null);
       }
       if (startAtTop && _scrollController.hasClients) {
         _discardPageTurnSnapshot();
@@ -617,17 +641,23 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
 
     _setReaderState(() {
       _chapterIndex = index;
+      _scrubChapterIndex = null;
       _scrollController = nextController;
       _warmAdjacentPages = false;
       _pageDragTargetIndex = null;
       _pageTurnAnimation = null;
       _commitPageTurnWhenSettled = false;
       _simulationPageTarget = null;
-      _showOverlay = false;
+      if (!keepOverlay) _showOverlay = false;
     });
     // Jumping chapters from the table of contents must return to the same
     // immersive reading state as a gesture-driven page turn.
-    if (overlayWasVisible) _hideStatusBarForReader();
+    if (!keepOverlay && overlayWasVisible) {
+      _hideStatusBarForReader();
+    } else if (keepOverlay) {
+      _refreshCurrentBookmarkState();
+      _scheduleChromeAlignment();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       previousController.dispose();
       for (final controller in previousAdjacentControllers) {

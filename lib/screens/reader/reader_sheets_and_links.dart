@@ -364,7 +364,16 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         _bookmarks.where((mark) => mark.id != existing.id).toList(),
         currentMarked: false,
       );
-      _showReaderMessage('已删除书签', icon: Icons.bookmark_remove_outlined);
+      _showReaderMessage(
+        '已删除书签',
+        icon: Icons.bookmark_remove_outlined,
+        actionLabel: '撤销',
+        onAction: () {
+          if (!mounted) return;
+          if (_bookmarks.any((mark) => mark.id == existing.id)) return;
+          _commitBookmarks([..._bookmarks, existing], currentMarked: true);
+        },
+      );
       return;
     }
     if (_bookmarks.length >= maxReaderBookmarksPerBook) {
@@ -574,6 +583,12 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         _showReaderMessage(
           '已删除划线与笔记',
           icon: Icons.delete_outline_rounded,
+          actionLabel: '撤销',
+          onAction: () {
+            if (!mounted) return;
+            if (_notes.any((entry) => entry.id == activeNote.id)) return;
+            _commitNotes(<ReaderNote>[..._notes, activeNote]);
+          },
         );
     }
   }
@@ -605,7 +620,16 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     if (draft == null || !mounted) return;
     if (draft.deleted) {
       _deleteRichNote(note);
-      _showReaderMessage('已删除笔记', icon: Icons.delete_outline_rounded);
+      _showReaderMessage(
+        '已删除笔记',
+        icon: Icons.delete_outline_rounded,
+        actionLabel: '撤销',
+        onAction: () {
+          if (!mounted) return;
+          if (_notes.any((entry) => entry.id == note.id)) return;
+          _commitNotes(<ReaderNote>[..._notes, note]);
+        },
+      );
       return;
     }
     _commitNotes([
@@ -1333,15 +1357,22 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     AppToastTone tone = AppToastTone.info,
     IconData? icon,
     Color? swatchColor,
+    String? actionLabel,
+    VoidCallback? onAction,
   }) {
     if (!mounted) return;
+    final bottomReserve = _showOverlay
+        ? (_book.chapters.length > 1 ? 128.0 : 84.0)
+        : 0.0;
     AppToast.show(
       context,
       message,
       tone: tone,
       icon: icon,
       swatchColor: swatchColor,
-      bottomOffset: _showOverlay ? 84.0 : 0.0,
+      bottomOffset: bottomReserve,
+      actionLabel: actionLabel,
+      onAction: onAction,
       colors: AppTheme.getReaderTheme(
         _settings.theme,
         systemBrightness: MediaQuery.platformBrightnessOf(context),

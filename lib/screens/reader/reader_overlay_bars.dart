@@ -20,6 +20,7 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     // the chrome is visible, so the state must already reflect the toggle.
     _setReaderState(() {
       _showOverlay = willShow;
+      if (!willShow) _scrubChapterIndex = null;
       if (textGaps != null) {
         _headerTextGap = textGaps.header;
         _footerTextGap = textGaps.footer;
@@ -202,6 +203,12 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     required double stableTopInset,
     required EdgeInsets contentInsets,
   }) {
+    final previewChapterIndex = (_scrubChapterIndex ?? _chapterIndex)
+        .clamp(0, math.max(0, _book.chapters.length - 1))
+        .toInt();
+    final previewTitle = _epubLayout.formatChapterTitle(
+      _book.chapters[previewChapterIndex].title,
+    );
     return Positioned(
       top: 0,
       left: 0,
@@ -213,7 +220,7 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
           child: AnimatedSlide(
             offset: _showOverlay ? Offset.zero : const Offset(0, -1),
             duration: AppMotion.menu,
-            curve: AppMotion.standard,
+            curve: AppMotion.sheetCurve,
             child: AnimatedOpacity(
               opacity: _showOverlay ? 1.0 : 0.0,
               duration: AppMotion.menu,
@@ -253,29 +260,35 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text(
-                                '当前章节 ${_chapterIndex + 1}/${_book.chapters.length}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              AnimatedRollingText(
+                                '当前章节 ${previewChapterIndex + 1}/${_book.chapters.length}',
+                                numericValue: previewChapterIndex + 1,
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w500,
-                                  color: themeColors.secondary,
+                                  color: _scrubChapterIndex != null
+                                      ? themeColors.accent
+                                      : themeColors.secondary,
                                 ),
                               ),
                               const SizedBox(height: 2),
-                              Text(
-                                _epubLayout.formatChapterTitle(
-                                  _currentChapter.title,
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 160),
+                                switchInCurve: AppMotion.controlCurve,
+                                switchOutCurve: Curves.easeInCubic,
+                                child: Text(
+                                  previewTitle,
+                                  key: ValueKey<String>(previewTitle),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: themeColors.text,
+                                  ),
+                                  textAlign: TextAlign.center,
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: themeColors.text,
-                                ),
-                                textAlign: TextAlign.center,
                               ),
                             ],
                           ),
@@ -283,17 +296,20 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                         // Same 48 dp the back button occupies, so the
                         // centered chapter title keeps its position.
                         IconButton(
-                          onPressed: _toggleBookmark,
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            _toggleBookmark();
+                          },
                           tooltip: _currentPositionBookmarked
                               ? '删除此处书签'
                               : '在此处添加书签',
-                          icon: Icon(
-                            _currentPositionBookmarked
-                                ? Icons.bookmark_rounded
-                                : Icons.bookmark_border_rounded,
-                            color: _currentPositionBookmarked
-                                ? themeColors.accent
-                                : themeColors.secondary,
+                          icon: AnimatedPopIcon(
+                            active: _currentPositionBookmarked,
+                            activeIcon: Icons.bookmark_rounded,
+                            inactiveIcon: Icons.bookmark_border_rounded,
+                            activeColor: themeColors.accent,
+                            inactiveColor: themeColors.secondary,
+                            size: 24,
                           ),
                         ),
                       ],
@@ -314,6 +330,13 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     required EdgeInsets viewPadding,
     required EdgeInsets contentInsets,
   }) {
+    final chapterCount = _book.chapters.length;
+    final scrubIndex = (_scrubChapterIndex ?? _chapterIndex)
+        .clamp(0, math.max(0, chapterCount - 1))
+        .toInt();
+    final hasMultipleChapters = chapterCount > 1;
+    final notesTotal = _notes.length + _bookmarks.length;
+
     return Positioned(
       bottom: 0,
       left: 0,
@@ -325,7 +348,7 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
           child: AnimatedSlide(
             offset: _showOverlay ? Offset.zero : const Offset(0, 1),
             duration: AppMotion.menu,
-            curve: AppMotion.standard,
+            curve: AppMotion.sheetCurve,
             child: AnimatedOpacity(
               opacity: _showOverlay ? 1.0 : 0.0,
               duration: AppMotion.menu,
@@ -352,57 +375,138 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox(height: _footerTextGap),
-                    Row(
+                    Column(
                       key: _footerRowKey,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: _bottomBarButton(
-                            icon: Icons.list,
-                            label: '目录',
-                            subtitle:
-                                '${_chapterIndex + 1}/${_book.chapters.length}',
-                            onTap: _showChapterList,
-                            color: themeColors.secondary,
-                          ),
-                        ),
-                        Expanded(
-                          child: _bottomBarButton(
-                            icon: Icons.search_rounded,
-                            label: '搜索',
-                            subtitle: '全文',
-                            onTap: _showSearch,
-                            color: themeColors.secondary,
-                          ),
-                        ),
-                        Expanded(
-                          child: _bottomBarButton(
-                            icon: Icons.sticky_note_2_outlined,
-                            label: '笔记',
-                            subtitle: (_notes.length + _bookmarks.length) == 0
-                                ? '未添加'
-                                : '${_notes.length + _bookmarks.length}',
-                            onTap: _showBookmarks,
-                            color: themeColors.secondary,
-                          ),
-                        ),
-                        if (_settings.readingMode == ReaderReadingMode.chapter)
-                          Expanded(
-                            child: _bottomBarButton(
-                              icon: Icons.edit_note_rounded,
-                              label: '编辑',
-                              subtitle: '当前章',
-                              onTap: _showChapterEditor,
-                              color: themeColors.secondary,
+                        if (hasMultipleChapters) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            child: Row(
+                              children: [
+                                _chapterStepButton(
+                                  tooltip: '上一章',
+                                  icon: Icons.chevron_left_rounded,
+                                  enabled: _chapterIndex > 0,
+                                  color: themeColors.secondary,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _openChapter(
+                                      _chapterIndex - 1,
+                                      keepOverlay: true,
+                                    );
+                                  },
+                                ),
+                                Expanded(
+                                  child: AppScrubSlider(
+                                    value: scrubIndex,
+                                    min: 0,
+                                    max: chapterCount - 1,
+                                    colors: themeColors,
+                                    onChanged: (next) {
+                                      if (next != _scrubChapterIndex) {
+                                        _setReaderState(
+                                          () => _scrubChapterIndex = next,
+                                        );
+                                      }
+                                    },
+                                    onChangeEnd: (target) {
+                                      _setReaderState(
+                                        () => _scrubChapterIndex = null,
+                                      );
+                                      if (target != _chapterIndex) {
+                                        _openChapter(
+                                          target,
+                                          keepOverlay: true,
+                                        );
+                                      }
+                                    },
+                                    calloutTitleBuilder: (index) {
+                                      final pct = chapterCount <= 1
+                                          ? 100
+                                          : ((index / (chapterCount - 1)) * 100)
+                                              .round();
+                                      return '${index + 1} / $chapterCount 章 · $pct%';
+                                    },
+                                    calloutSubtitleBuilder: (index) =>
+                                        _epubLayout.formatChapterTitle(
+                                          _book.chapters[index].title,
+                                        ),
+                                  ),
+                                ),
+                                _chapterStepButton(
+                                  tooltip: '下一章',
+                                  icon: Icons.chevron_right_rounded,
+                                  enabled: _chapterIndex < chapterCount - 1,
+                                  color: themeColors.secondary,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _openChapter(
+                                      _chapterIndex + 1,
+                                      keepOverlay: true,
+                                    );
+                                  },
+                                ),
+                              ],
                             ),
                           ),
-                        Expanded(
-                          child: _bottomBarButton(
-                            icon: Icons.text_fields,
-                            label: '设置',
-                            subtitle: '${_settings.fontSize.toInt()}pt',
-                            onTap: _showSettings,
-                            color: themeColors.secondary,
-                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _bottomBarButton(
+                                icon: Icons.list,
+                                label: '目录',
+                                subtitle: '${scrubIndex + 1}/$chapterCount',
+                                subtitleNumeric: scrubIndex + 1,
+                                onTap: _showChapterList,
+                                color: themeColors.secondary,
+                              ),
+                            ),
+                            Expanded(
+                              child: _bottomBarButton(
+                                icon: Icons.search_rounded,
+                                label: '搜索',
+                                subtitle: '全文',
+                                onTap: _showSearch,
+                                color: themeColors.secondary,
+                              ),
+                            ),
+                            Expanded(
+                              child: _bottomBarButton(
+                                icon: Icons.sticky_note_2_outlined,
+                                label: '笔记',
+                                subtitle: notesTotal == 0
+                                    ? '未添加'
+                                    : '$notesTotal',
+                                subtitleNumeric: notesTotal,
+                                onTap: _showBookmarks,
+                                color: themeColors.secondary,
+                              ),
+                            ),
+                            if (_settings.readingMode ==
+                                ReaderReadingMode.chapter)
+                              Expanded(
+                                child: _bottomBarButton(
+                                  icon: Icons.edit_note_rounded,
+                                  label: '编辑',
+                                  subtitle: '当前章',
+                                  onTap: _showChapterEditor,
+                                  color: themeColors.secondary,
+                                ),
+                              ),
+                            Expanded(
+                              child: _bottomBarButton(
+                                icon: Icons.text_fields,
+                                label: '设置',
+                                subtitle: '${_settings.fontSize.toInt()}pt',
+                                subtitleNumeric: _settings.fontSize,
+                                onTap: _showSettings,
+                                color: themeColors.secondary,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -416,10 +520,45 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     );
   }
 
+  Widget _chapterStepButton({
+    required String tooltip,
+    required IconData icon,
+    required bool enabled,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: PressableScale(
+          enabled: enabled,
+          pressedScale: 0.86,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? onTap : null,
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: Icon(
+                icon,
+                size: 22,
+                color: enabled ? color : color.withValues(alpha: 0.30),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _bottomBarButton({
     required IconData icon,
     required String label,
     required String subtitle,
+    num? subtitleNumeric,
     required VoidCallback onTap,
     required Color color,
   }) {
@@ -429,7 +568,10 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
       onTap: onTap,
       child: PressableScale(
         child: GestureDetector(
-          onTap: onTap,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
           behavior: HitTestBehavior.opaque,
           child: Padding(
             padding: const EdgeInsets.symmetric(
@@ -452,14 +594,13 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                       fontWeight: FontWeight.w500,
                     ),
                   ),
-                  Text(
+                  AnimatedRollingText(
                     subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    numericValue: subtitleNumeric,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 11,
                       color: color.withValues(alpha: 0.7),
-                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],

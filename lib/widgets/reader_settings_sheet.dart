@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_segmented_control.dart';
 import 'app_sheet.dart';
 import '../theme/app_spacing.dart';
@@ -63,7 +64,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                     // ── Font Size ──────────────────────────────
-                _buildLabel('字号'),
+                _buildLabelRow(
+                  '字号',
+                  '${settings.fontSize.toInt()} pt',
+                  numericValue: settings.fontSize,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<double>(
                   options: _fontSizes,
@@ -75,7 +80,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Line Height ────────────────────────────
-                _buildLabel('行距'),
+                _buildLabelRow(
+                  '行距',
+                  '${settings.lineHeight.toStringAsFixed(1)}×',
+                  numericValue: settings.lineHeight,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<double>(
                   options: _lineHeights,
@@ -95,7 +104,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Font Weight ───────────────────────────
-                _buildLabel('字体粗细'),
+                _buildLabelRow(
+                  '字体粗细',
+                  settings.fontWeight.label,
+                  numericValue: settings.fontWeight.index,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<ReaderFontWeight>(
                   options: ReaderFontWeight.values,
@@ -107,7 +120,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Page Margin ───────────────────────────
-                _buildLabel('页边距'),
+                _buildLabelRow(
+                  '页边距',
+                  settings.pageMargin.label,
+                  numericValue: settings.pageMargin.index,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<ReaderPageMargin>(
                   options: ReaderPageMargin.values,
@@ -119,7 +136,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Paragraph Spacing ─────────────────────
-                _buildLabel('段落空行'),
+                _buildLabelRow(
+                  '段落空行',
+                  settings.paragraphSpacing.label,
+                  numericValue: settings.paragraphSpacing.index,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<ReaderParagraphSpacing>(
                   options: const [
@@ -134,7 +155,11 @@ class ReaderSettingsSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Reading Mode ──────────────────────────
-                _buildLabel('阅读模式'),
+                _buildLabelRow(
+                  '阅读模式',
+                  settings.readingMode.label,
+                  numericValue: _readingModes.indexOf(settings.readingMode),
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<ReaderReadingMode>(
                   options: _readingModes,
@@ -148,39 +173,43 @@ class ReaderSettingsSheet extends StatelessWidget {
                   mode: settings.readingMode,
                   color: colors.secondary,
                 ),
-                AnimatedSize(
+                AppReveal(
+                  visible: settings.readingMode == ReaderReadingMode.simulation,
                   duration: AppMotion.control,
-                  curve: AppMotion.controlCurve,
-                  alignment: Alignment.topCenter,
-                  child: settings.readingMode == ReaderReadingMode.simulation
-                      ? Padding(
-                          padding: const EdgeInsets.only(top: AppSpacing.md),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _buildLabel('翻页效果'),
-                              const SizedBox(height: AppSpacing.xs),
-                              _buildSegmentedControl<SimulationPageTurnEffect>(
-                                options: SimulationPageTurnEffect.values,
-                                selectedValue:
-                                    settings.simulationPageTurnEffect,
-                                labelBuilder: (effect) => effect.label,
-                                onSelect: (effect) => onChange(
-                                  settings.copyWith(
-                                    simulationPageTurnEffect: effect,
-                                  ),
-                                ),
-                              ),
-                              _buildPowerSaveNote(),
-                            ],
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildLabelRow(
+                          '翻页效果',
+                          settings.simulationPageTurnEffect.label,
+                          numericValue: settings.simulationPageTurnEffect.index,
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        _buildSegmentedControl<SimulationPageTurnEffect>(
+                          options: SimulationPageTurnEffect.values,
+                          selectedValue: settings.simulationPageTurnEffect,
+                          labelBuilder: (effect) => effect.label,
+                          onSelect: (effect) => onChange(
+                            settings.copyWith(
+                              simulationPageTurnEffect: effect,
+                            ),
                           ),
-                        )
-                      : const SizedBox.shrink(),
+                        ),
+                        _buildPowerSaveNote(),
+                      ],
+                    ),
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.md),
 
                 // ── Theme ──────────────────────────────────
-                _buildLabel('主题'),
+                _buildLabelRow(
+                  '主题',
+                  settings.theme.label,
+                  numericValue: settings.theme.index,
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 _buildSegmentedControl<ReaderThemeMode>(
                   options: ReaderThemeMode.values,
@@ -248,15 +277,32 @@ class ReaderSettingsSheet extends StatelessWidget {
     );
   }
 
-  Widget _buildLabel(String text) {
-    return Text(
-      text,
-      style: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w500,
-        color: colors.secondary,
-        letterSpacing: 0.5,
-      ),
+  Widget _buildLabelRow(String text, String value, {num? numericValue}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: colors.secondary,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+        AnimatedRollingText(
+          value,
+          numericValue: numericValue,
+          textAlign: TextAlign.right,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: colors.accent,
+            height: 1.25,
+          ),
+        ),
+      ],
     );
   }
 

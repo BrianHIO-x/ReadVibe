@@ -21,7 +21,7 @@ Future<T?> showAppDialog<T>({
     animationStyle: AnimationStyle(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
-          : AppMotion.normal,
+          : const Duration(milliseconds: 300),
       reverseDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : AppMotion.fast,
@@ -96,9 +96,8 @@ class AppDestructiveButton extends StatelessWidget {
   }
 }
 
-/// A dialog that grows from 96% of its size as it fades in, so it arrives
-/// instead of appearing out of nothing. Dialogs sit in the middle of the
-/// screen, so they grow from their centre.
+/// A dialog that arrives from 91% scale with a subtle buoyant upward settle
+/// using spring physics, and exits cleanly without sluggish reverse easing.
 class _AppDialogRoute<T> extends DialogRoute<T> {
   _AppDialogRoute({
     required super.context,
@@ -109,9 +108,6 @@ class _AppDialogRoute<T> extends DialogRoute<T> {
     super.animationStyle,
   });
 
-  CurvedAnimation? _scaleCurve;
-  Animation<double>? _scale;
-
   @override
   Widget buildTransitions(
     BuildContext context,
@@ -119,30 +115,31 @@ class _AppDialogRoute<T> extends DialogRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (_scaleCurve?.parent != animation) {
-      _scaleCurve?.dispose();
-      final curve = CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.standard,
-        reverseCurve: AppMotion.exitOf(AppMotion.standard),
-      );
-      _scaleCurve = curve;
-      _scale = Tween<double>(begin: 0.96, end: 1).animate(curve);
-    }
-    return ScaleTransition(
-      scale: _scale!,
-      child: super.buildTransitions(
-        context,
-        animation,
-        secondaryAnimation,
-        child,
-      ),
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, inner) {
+        final isReversing = animation.status == AnimationStatus.reverse;
+        final t = isReversing
+            ? Curves.easeInCubic.transform(animation.value)
+            : AppSpringCurve.bouncy.transform(animation.value);
+        final opacity = isReversing
+            ? animation.value.clamp(0.0, 1.0)
+            : (animation.value / 0.45).clamp(0.0, 1.0);
+        final scale = isReversing ? 0.95 + 0.05 * t : 0.91 + 0.09 * t;
+        final dy = isReversing ? 6.0 * (1.0 - t) : 12.0 * (1.0 - t.clamp(0.0, 1.2));
+        return Opacity(
+          opacity: opacity,
+          child: Transform.translate(
+            offset: Offset(0, dy),
+            child: Transform.scale(
+              scale: scale.clamp(0.88, 1.05),
+              child: inner,
+            ),
+          ),
+        );
+      },
     );
-  }
-
-  @override
-  void dispose() {
-    _scaleCurve?.dispose();
-    super.dispose();
   }
 }

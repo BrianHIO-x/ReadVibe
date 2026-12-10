@@ -11,6 +11,7 @@ import '../services/chinese_text.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import 'app_choice_pill.dart';
+import 'app_micro_interactions.dart';
 import 'app_popup_menu.dart';
 import 'app_segmented_control.dart';
 import 'app_sheet.dart';
@@ -251,8 +252,11 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                 onChanged: (sel) => setState(() => _tab = sel),
               ),
             ),
-            if (_tab != _HubTab.bookmarks && (_searchVisible || _searchController.text.isNotEmpty))
-              Padding(
+            AppReveal(
+              visible:
+                  _tab != _HubTab.bookmarks &&
+                  (_searchVisible || _searchController.text.isNotEmpty),
+              child: Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg,
                   0,
@@ -279,8 +283,11 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                   ),
                 ),
               ),
-            if (_tab != _HubTab.bookmarks && widget.notes.isNotEmpty)
-              _buildFilterStrip(colors, isDark),
+            ),
+            AppReveal(
+              visible: _tab != _HubTab.bookmarks && widget.notes.isNotEmpty,
+              child: _buildFilterStrip(colors, isDark),
+            ),
             Divider(height: 1, color: colors.border),
             Expanded(
               child: AppTabTransition(

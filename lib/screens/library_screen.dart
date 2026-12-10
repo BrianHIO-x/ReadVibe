@@ -35,6 +35,7 @@ import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/app_micro_interactions.dart';
 import '../widgets/app_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/book_card.dart';
@@ -1803,18 +1804,50 @@ class _LibraryScreenState extends State<LibraryScreen>
                     child: _buildLibraryHeader(colors),
                   ),
                   Expanded(child: _buildShelfContent(colors)),
-                  if (_selection.isSelecting)
-                    LibraryBatchBar(
-                      colors: colors,
-                      selectedCount: selectedBooks.length,
-                      privateMode: _privateMode,
-                      onAssignGroups: () => _assignGroups(selectedBooks),
-                      onTogglePrivate: () => _moveBooksToShelf(
-                        selectedBooks,
-                        private: !_privateMode,
+                  AnimatedSize(
+                    duration: AppMotion.normal,
+                    curve: AppMotion.controlCurve,
+                    alignment: Alignment.bottomCenter,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 260),
+                      reverseDuration: AppMotion.fast,
+                      switchInCurve: AppSpringCurve.bouncy,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.25),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: ScaleTransition(
+                            scale: Tween<double>(begin: 0.94, end: 1.0)
+                                .animate(animation),
+                            alignment: Alignment.bottomCenter,
+                            child: child,
+                          ),
+                        ),
                       ),
-                      onDelete: () => _confirmDeleteBooks(selectedBooks),
+                      child: _selection.isSelecting
+                          ? LibraryBatchBar(
+                              key: const ValueKey<String>('library-batch-bar'),
+                              colors: colors,
+                              selectedCount: selectedBooks.length,
+                              privateMode: _privateMode,
+                              onAssignGroups: () =>
+                                  _assignGroups(selectedBooks),
+                              onTogglePrivate: () => _moveBooksToShelf(
+                                selectedBooks,
+                                private: !_privateMode,
+                              ),
+                              onDelete: () =>
+                                  _confirmDeleteBooks(selectedBooks),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey<String>('library-batch-empty'),
+                            ),
                     ),
+                  ),
                 ],
               ),
             ),
@@ -1900,29 +1933,34 @@ class _LibraryScreenState extends State<LibraryScreen>
                     child: FadeTransition(opacity: animation, child: child),
                   ),
                   child: FittedBox(
-                    key: ValueKey(
-                      '$_reorderMode-$selecting-${_selection.count}-$_privateMode',
-                    ),
+                    key: ValueKey('$_reorderMode-$selecting-$_privateMode'),
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
-                    child: Text(
-                      _reorderMode
-                          ? '调整顺序'
-                          : selecting
-                          ? '已选 ${_selection.count} 本'
-                          : _privateMode
-                          ? '隐私书架'
-                          : '书架',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: selecting ? 16 : (_reorderMode ? 20 : 24),
-                        fontWeight: selecting
-                            ? FontWeight.w600
-                            : FontWeight.w700,
-                        color: colors.text,
-                        letterSpacing: selecting ? 0 : -0.3,
-                      ),
-                    ),
+                    child: selecting
+                        ? AnimatedRollingNumber(
+                            value: _selection.count,
+                            prefix: '已选 ',
+                            suffix: ' 本',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: colors.text,
+                            ),
+                          )
+                        : Text(
+                            _reorderMode
+                                ? '调整顺序'
+                                : _privateMode
+                                ? '隐私书架'
+                                : '书架',
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: _reorderMode ? 20 : 24,
+                              fontWeight: FontWeight.w700,
+                              color: colors.text,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
                   ),
                 ),
               ),
@@ -2083,132 +2121,120 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
             ],
           ),
-          AnimatedSize(
-            duration: AppMotion.normal,
-            curve: AppMotion.standard,
-            child: _reorderMode
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.sm,
-                      0,
-                      AppSpacing.sm,
-                      2,
+          AppReveal(
+            visible: _reorderMode,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.sm,
+                0,
+                AppSpacing.sm,
+                2,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.touch_app_rounded,
+                    size: 14,
+                    color: colors.secondary,
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(
+                    '拖动书籍调整位置',
+                    style: TextStyle(
+                      color: colors.secondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.touch_app_rounded,
-                          size: 14,
-                          color: colors.secondary,
-                        ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Text(
-                          '拖动书籍调整位置',
-                          style: TextStyle(
-                            color: colors.secondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+            ),
           ),
-          AnimatedSize(
-            duration: AppMotion.normal,
-            curve: AppMotion.standard,
-            child: _privateMode && !_reorderMode && !selecting
-                ? Padding(
-                    padding: const EdgeInsets.only(left: AppSpacing.sm),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.lock_outline_rounded,
-                          size: 14,
-                          color: colors.accent,
-                        ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Expanded(
-                          child: Text(
-                            _privateShelf.config.lockDelay ==
-                                    PrivateShelfLockDelay.immediate
-                                ? '离开应用后自动锁定，验证可回到当前页面'
-                                : '离开应用 ${_privateShelf.config.lockDelay.label} 自动锁定',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: colors.secondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => _privateShelf.setPrivateMode(false),
-                          icon: const Icon(Icons.lock_rounded, size: 16),
-                          label: const Text('锁上'),
-                          style: AppButtonStyles.textOverride(
-                            colors,
-                            foregroundColor: colors.accent,
-                            visualDensity: VisualDensity.compact,
-                            minimumSize: const Size(0, 36),
-                          ),
-                        ),
-                      ],
+          AppReveal(
+            visible: _privateMode && !_reorderMode && !selecting,
+            child: Padding(
+              padding: const EdgeInsets.only(left: AppSpacing.sm),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 14,
+                    color: colors.accent,
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Expanded(
+                    child: Text(
+                      _privateShelf.config.lockDelay ==
+                              PrivateShelfLockDelay.immediate
+                          ? '离开应用后自动锁定，验证可回到当前页面'
+                          : '离开应用 ${_privateShelf.config.lockDelay.label} 自动锁定',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.secondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                  )
-                : const SizedBox.shrink(),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _privateShelf.setPrivateMode(false),
+                    icon: const Icon(Icons.lock_rounded, size: 16),
+                    label: const Text('锁上'),
+                    style: AppButtonStyles.textOverride(
+                      colors,
+                      foregroundColor: colors.accent,
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 36),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          AnimatedSize(
-            duration: AppMotion.normal,
-            curve: AppMotion.standard,
-            child:
+          AppReveal(
+            visible:
                 !_reorderMode &&
-                    !selecting &&
-                    (_librarySearchVisible || _hasShelfQueryOrFilter)
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.sm,
-                      AppSpacing.sm,
-                      AppSpacing.sm,
-                      0,
-                    ),
-                    child: LibrarySearchControls(
-                      controller: _librarySearchController,
-                      focusNode: _librarySearchFocus,
-                      filter: _shelfFilter,
-                      colors: colors,
-                      onChanged: () => setState(() {}),
-                      onClearFilter: () =>
-                          setState(() => _shelfFilter = ShelfFilter.all),
-                    ),
-                  )
-                : const SizedBox.shrink(),
+                !selecting &&
+                (_librarySearchVisible || _hasShelfQueryOrFilter),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.sm,
+                AppSpacing.sm,
+                AppSpacing.sm,
+                0,
+              ),
+              child: LibrarySearchControls(
+                controller: _librarySearchController,
+                focusNode: _librarySearchFocus,
+                filter: _shelfFilter,
+                colors: colors,
+                onChanged: () => setState(() {}),
+                onClearFilter: () =>
+                    setState(() => _shelfFilter = ShelfFilter.all),
+              ),
+            ),
           ),
-          AnimatedSize(
-            duration: AppMotion.normal,
-            curve: AppMotion.standard,
-            child:
+          AppReveal(
+            visible:
                 !_reorderMode &&
-                    !selecting &&
-                    (_groupBarVisible || _selectedGroup != null)
-                ? Padding(
-                    padding: const EdgeInsets.only(top: AppSpacing.sm),
-                    child: LibraryGroupBar(
-                      colors: colors,
-                      groups: _shelfGroups,
-                      selectedGroup: _selectedGroup,
-                      onSelected: (group) =>
-                          setState(() => _selectedGroup = group),
-                      onManageGroups: _openGroupManager,
-                      onClose: () => setState(() {
-                        _groupBarVisible = false;
-                        _selectedGroup = null;
-                      }),
-                    ),
-                  )
-                : const SizedBox.shrink(),
+                !selecting &&
+                (_groupBarVisible || _selectedGroup != null),
+            child: Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.sm),
+              child: LibraryGroupBar(
+                colors: colors,
+                groups: _shelfGroups,
+                selectedGroup: _selectedGroup,
+                onSelected: (group) =>
+                    setState(() => _selectedGroup = group),
+                onManageGroups: _openGroupManager,
+                onClose: () => setState(() {
+                  _groupBarVisible = false;
+                  _selectedGroup = null;
+                }),
+              ),
+            ),
           ),
         ],
       ),

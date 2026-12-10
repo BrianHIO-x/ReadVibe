@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../services/private_shelf_lock.dart';
@@ -10,6 +11,7 @@ import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import 'app_choice_pill.dart';
+import 'app_micro_interactions.dart';
 import 'app_sheet.dart';
 import 'app_switch.dart';
 import 'app_toast.dart';
@@ -266,18 +268,25 @@ class PrivateShelfPinPad extends StatefulWidget {
 }
 
 class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final AnimationController _shake = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 420),
+  );
+  late final AnimationController _successWave = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 360),
   );
   String _digits = '';
   String? _firstEntry;
   String? _message;
   bool _error = false;
+  bool _errorFlash = false;
+  bool _success = false;
   bool _busy = false;
   DateTime? _lockedUntil;
   Timer? _ticker;
+  Timer? _errorFlashTimer;
 
   @override
   void initState() {
@@ -306,7 +315,9 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
   @override
   void dispose() {
     _ticker?.cancel();
+    _errorFlashTimer?.cancel();
     _shake.dispose();
+    _successWave.dispose();
     super.dispose();
   }
 
@@ -337,7 +348,10 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
   bool get _effectiveBusy => _busy || widget.busy;
 
   void _press(int digit) {
-    if (_effectiveBusy || _locked || _digits.length >= PrivateShelfLock.pinLength) {
+    if (_effectiveBusy ||
+        _locked ||
+        _success ||
+        _digits.length >= PrivateShelfLock.pinLength) {
       return;
     }
     unawaited(HapticFeedback.selectionClick());
@@ -346,6 +360,7 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
       if (_digits.length == 1 && _error) {
         _message = null;
         _error = false;
+        _errorFlash = false;
       }
     });
     if (_digits.length == PrivateShelfLock.pinLength) {
@@ -354,14 +369,30 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
   }
 
   void _backspace() {
-    if (_effectiveBusy || _locked || _digits.isEmpty) return;
+    if (_effectiveBusy || _locked || _success || _digits.isEmpty) return;
+    unawaited(HapticFeedback.selectionClick());
     setState(() => _digits = _digits.substring(0, _digits.length - 1));
+  }
+
+  Future<void> _playSuccessWave(String label) async {
+    if (!mounted) return;
+    unawaited(HapticFeedback.mediumImpact());
+    setState(() {
+      _success = true;
+      _error = false;
+      _errorFlash = false;
+      _message = label;
+    });
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      await _successWave.forward(from: 0.0);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
   }
 
   Future<void> _complete(String pin) async {
     setState(() => _busy = true);
     // Let the last dot fill before the pad clears or closes.
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await Future<void>.delayed(const Duration(milliseconds: 110));
     if (!mounted) return;
     if (!widget.verifying) {
       await _completeCreation(pin);
@@ -370,6 +401,8 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
     final check = await widget.lock.verifyPin(pin);
     if (!mounted) return;
     if (check.accepted) {
+      await _playSuccessWave('验证通过');
+      if (!mounted) return;
       _digits = '';
       _busy = false;
       widget.onUnlocked?.call();
@@ -380,13 +413,14 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
       _reject(null);
       _startLockout(until);
     } else {
-      _reject('密码错误（剩余 ${check.remaining} 次机会）');
+      _reject('密码错误 · 剩余 ${check.remaining} 次机会');
     }
   }
 
   Future<void> _completeCreation(String pin) async {
     final first = _firstEntry;
     if (first == null) {
+      unawaited(HapticFeedback.lightImpact());
       setState(() {
         _firstEntry = pin;
         _digits = '';
@@ -402,6 +436,8 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
     try {
       await widget.lock.setPin(pin);
       if (mounted) {
+        await _playSuccessWave('密码已设置');
+        if (!mounted) return;
         _digits = '';
         _firstEntry = null;
         _busy = false;
@@ -417,13 +453,21 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
   void _reject(String? message) {
     if (!mounted) return;
     unawaited(HapticFeedback.heavyImpact());
+    _errorFlashTimer?.cancel();
     setState(() {
-      _digits = '';
       _busy = false;
       _message = message;
       _error = true;
+      _errorFlash = true;
     });
     _shake.forward(from: 0);
+    _errorFlashTimer = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      setState(() {
+        _digits = '';
+        _errorFlash = false;
+      });
+    });
   }
 
   Future<void> _useBiometric() async {
@@ -472,14 +516,38 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
+    final dark = AppOverlayTheme.isDark(colors);
     final danger = AppOverlayTheme.danger(colors);
+    final successColor = dark ? const Color(0xFF72CA92) : AppTheme.success;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final statusColor = _success
+        ? successColor
+        : (_error || _locked ? danger : colors.secondary);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(
-          Icons.lock_outline_rounded,
-          size: 34,
-          color: colors.accent,
+        AnimatedContainer(
+          duration: reduced ? Duration.zero : AppMotion.normal,
+          curve: AppMotion.controlCurve,
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: (_success
+                    ? successColor
+                    : (_errorFlash ? danger : colors.accent))
+                .withValues(alpha: dark ? 0.18 : 0.12),
+          ),
+          child: Center(
+            child: AnimatedPopIcon(
+              active: _success,
+              activeIcon: Icons.lock_open_rounded,
+              inactiveIcon: Icons.lock_outline_rounded,
+              activeColor: successColor,
+              inactiveColor: _errorFlash ? danger : colors.accent,
+              size: 26,
+            ),
+          ),
         ),
         const SizedBox(height: AppSpacing.md),
         Text(
@@ -493,65 +561,90 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
         const SizedBox(height: AppSpacing.sm),
         ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 40),
-          child: Text(
-            _statusText,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.4,
-              color: _error || _locked ? danger : colors.secondary,
+          child: Center(
+            child: AnimatedSwitcher(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 210),
+              switchInCurve: AppMotion.controlCurve,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.24),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: Text(
+                _statusText,
+                key: ValueKey<String>('$_statusText-$_error-$_success'),
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  fontWeight: _success || _error ? FontWeight.w600 : FontWeight.w400,
+                  color: statusColor,
+                ),
+              ),
             ),
           ),
         ),
         const SizedBox(height: AppSpacing.md),
         AnimatedBuilder(
-          animation: _shake,
+          animation: Listenable.merge([_shake, _successWave]),
           builder: (context, child) {
             final t = _shake.value;
             return Transform.translate(
               offset: Offset(
-                math.sin(t * math.pi * 6) * 10 * (1 - t),
+                math.sin(t * math.pi * 6) * 11 * (1 - t),
                 0,
               ),
-              child: child,
+              child: _buildDots(colors, danger, successColor),
             );
           },
-          child: _buildDots(colors),
         ),
         const SizedBox(height: AppSpacing.xl),
         _buildKeypad(colors),
         if (widget.verifying && widget.onForgot != null)
           TextButton(
-            onPressed: _effectiveBusy ? null : widget.onForgot,
+            onPressed: _effectiveBusy || _success ? null : widget.onForgot,
             child: const Text('忘记密码'),
           ),
       ],
     );
   }
 
-  Widget _buildDots(ReaderThemeColors colors) {
+  Widget _buildDots(
+    ReaderThemeColors colors,
+    Color danger,
+    Color successColor,
+  ) {
+    final dark = AppOverlayTheme.isDark(colors);
     return Semantics(
       label: '已输入 ${_digits.length} 位，共 ${PrivateShelfLock.pinLength} 位',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < PrivateShelfLock.pinLength; i++)
-            AnimatedContainer(
-              duration: AppMotion.quick,
-              width: 14,
-              height: 14,
-              margin: const EdgeInsets.symmetric(horizontal: 9),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: i < _digits.length ? colors.accent : Colors.transparent,
-                border: Border.all(
-                  color: i < _digits.length
-                      ? colors.accent
-                      : colors.secondary.withValues(alpha: 0.6),
-                  width: 1.4,
-                ),
+            _PinSlotCapsule(
+              filled: i < _digits.length,
+              active: !_success && !_errorFlash && !_locked && i == _digits.length,
+              error: _errorFlash,
+              successProgress: _success
+                  ? ((_successWave.value * 1.45) - i * 0.09).clamp(0.0, 1.0)
+                  : 0.0,
+              accent: colors.accent,
+              danger: danger,
+              successColor: successColor,
+              borderColor: colors.border,
+              surfaceColor: Color.alphaBlend(
+                colors.text.withValues(alpha: dark ? 0.06 : 0.03),
+                colors.headerBg,
               ),
             ),
         ],
@@ -650,6 +743,140 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
           ),
         ]),
       ],
+    );
+  }
+}
+
+/// Individual tactile OTP/PIN capsule slot with spring digit pop, active
+/// focus highlight, red error wash, and staggered green success wave fill.
+class _PinSlotCapsule extends StatefulWidget {
+  const _PinSlotCapsule({
+    required this.filled,
+    required this.active,
+    required this.error,
+    required this.successProgress,
+    required this.accent,
+    required this.danger,
+    required this.successColor,
+    required this.borderColor,
+    required this.surfaceColor,
+  });
+
+  final bool filled;
+  final bool active;
+  final bool error;
+  final double successProgress;
+  final Color accent;
+  final Color danger;
+  final Color successColor;
+  final Color borderColor;
+  final Color surfaceColor;
+
+  @override
+  State<_PinSlotCapsule> createState() => _PinSlotCapsuleState();
+}
+
+class _PinSlotCapsuleState extends State<_PinSlotCapsule>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pop;
+
+  @override
+  void initState() {
+    super.initState();
+    _pop = AnimationController.unbounded(
+      vsync: this,
+      value: widget.filled ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _PinSlotCapsule oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filled != widget.filled) {
+      final target = widget.filled ? 1.0 : 0.0;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _pop.value = target;
+      } else {
+        _pop.animateWith(
+          SpringSimulation(
+            widget.filled ? AppSpring.bouncy : AppSpring.snappy,
+            _pop.value,
+            target,
+            widget.filled ? 3.2 : 0.0,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pop.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.successProgress;
+    final boxFill = s > 0.01
+        ? Color.lerp(widget.surfaceColor, widget.successColor, s)!
+        : (widget.error
+              ? widget.danger.withValues(alpha: 0.14)
+              : widget.surfaceColor);
+    final boxBorder = s > 0.01
+        ? Color.lerp(widget.accent, widget.successColor, s)!
+        : (widget.error
+              ? widget.danger
+              : (widget.active
+                    ? widget.accent
+                    : (widget.filled
+                          ? widget.accent.withValues(alpha: 0.55)
+                          : widget.borderColor)));
+    final waveScale = s > 0.01 ? 1.0 + math.sin(s * math.pi) * 0.12 : 1.0;
+
+    return Transform.scale(
+      scale: waveScale,
+      child: AnimatedContainer(
+        duration: AppMotion.quick,
+        curve: AppMotion.controlCurve,
+        width: 34,
+        height: 40,
+        margin: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: BoxDecoration(
+          color: boxFill,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: boxBorder,
+            width: widget.active || widget.error || s > 0.01 ? 1.6 : 1.1,
+          ),
+        ),
+        child: Center(
+          child: AnimatedBuilder(
+            animation: _pop,
+            builder: (context, _) {
+              final raw = _pop.value;
+              final dotScale = raw.clamp(0.0, 1.35);
+              if (dotScale <= 0.02 && s <= 0.01) {
+                return const SizedBox.shrink();
+              }
+              final dotColor = s > 0.01
+                  ? Color.lerp(widget.accent, Colors.white, s)!
+                  : (widget.error ? widget.danger : widget.accent);
+              return Transform.scale(
+                scale: dotScale,
+                child: Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: dotColor,
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 }

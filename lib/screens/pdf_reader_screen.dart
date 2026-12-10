@@ -21,6 +21,8 @@ import '../theme/app_motion.dart';
 import '../theme/app_spacing.dart';
 import '../widgets/book_search_sheet.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/app_micro_interactions.dart';
+import '../widgets/app_scrub_slider.dart';
 import '../widgets/app_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/app_popup_menu.dart';
@@ -1340,7 +1342,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                       if (readyPath == null) {
                         return const Center(child: CircularProgressIndicator());
                       }
-                      return ColoredBox(
+                      return AnimatedContainer(
+                        duration: AppMotion.normal,
+                        curve: AppMotion.standard,
                         color: _pdfPageBackground,
                         child: Padding(
                           padding: const EdgeInsets.all(AppSpacing.sm),
@@ -1402,12 +1406,16 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
   }
 
   Widget _buildTopBar() {
+    final displayPage = (_sliderPage ?? _currentPage).clamp(
+      0,
+      math.max(0, _pageCount - 1),
+    );
     return IgnorePointer(
       ignoring: !_chromeVisible,
       child: AnimatedSlide(
         offset: _chromeVisible ? Offset.zero : const Offset(0, -1),
         duration: AppMotion.menu,
-        curve: AppMotion.standard,
+        curve: AppMotion.sheetCurve,
         child: AnimatedOpacity(
           opacity: _chromeVisible ? 1.0 : 0.0,
           duration: AppMotion.menu,
@@ -1460,13 +1468,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                               color: Colors.white,
                             ),
                           ),
-                          Text(
+                          AnimatedRollingText(
                             _pageCount > 0
-                                ? '${_currentPage + 1} / $_pageCount 页'
+                                ? '${displayPage + 1} / $_pageCount 页'
                                 : 'PDF',
+                            numericValue: _pageCount > 0 ? displayPage + 1 : null,
                             style: TextStyle(
                               fontSize: 11,
-                              color: Colors.white.withValues(alpha: 0.65),
+                              color: Colors.white.withValues(alpha: 0.68),
                             ),
                           ),
                         ],
@@ -1548,12 +1557,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       0,
       math.max(0, _pageCount - 1),
     );
+    final hasBookmark = _bookmarks.contains(_currentPage);
+    final hasPageNote = _richNotes.any((n) => n.chapterIndex == _currentPage);
     return IgnorePointer(
       ignoring: !_chromeVisible,
       child: AnimatedSlide(
         offset: _chromeVisible ? Offset.zero : const Offset(0, 1),
         duration: AppMotion.menu,
-        curve: AppMotion.standard,
+        curve: AppMotion.sheetCurve,
         child: AnimatedOpacity(
           opacity: _chromeVisible ? 1 : 0,
           duration: AppMotion.menu,
@@ -1596,17 +1607,18 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                           minWidth: 38,
                           minHeight: 38,
                         ),
-                        tooltip: _bookmarks.contains(_currentPage)
-                            ? '取消书签'
-                            : '添加书签',
-                        onPressed: _toggleBookmark,
-                        icon: Icon(
-                          _bookmarks.contains(_currentPage)
-                              ? Icons.bookmark_rounded
-                              : Icons.bookmark_border_rounded,
-                          color: _bookmarks.contains(_currentPage)
-                              ? Colors.amberAccent
-                              : Colors.white70,
+                        tooltip: hasBookmark ? '取消书签' : '添加书签',
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          unawaited(_toggleBookmark());
+                        },
+                        icon: AnimatedPopIcon(
+                          active: hasBookmark,
+                          activeIcon: Icons.bookmark_rounded,
+                          inactiveIcon: Icons.bookmark_border_rounded,
+                          activeColor: Colors.amberAccent,
+                          inactiveColor: Colors.white70,
+                          size: 23,
                         ),
                       ),
                       IconButton(
@@ -1615,70 +1627,73 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                           minWidth: 38,
                           minHeight: 38,
                         ),
-                        tooltip:
-                            _richNotes.any((n) => n.chapterIndex == _currentPage)
-                            ? '编辑本页笔记'
-                            : '添加本页笔记',
-                        onPressed: _editPageNote,
-                        icon: Icon(
-                          _richNotes.any((n) => n.chapterIndex == _currentPage)
-                              ? Icons.note_alt_rounded
-                              : Icons.note_add_outlined,
-                          color:
-                              _richNotes.any(
-                                (n) => n.chapterIndex == _currentPage,
-                              )
-                              ? Colors.lightBlueAccent
-                              : Colors.white70,
+                        tooltip: hasPageNote ? '编辑本页笔记' : '添加本页笔记',
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          unawaited(_editPageNote());
+                        },
+                        icon: AnimatedPopIcon(
+                          active: hasPageNote,
+                          activeIcon: Icons.note_alt_rounded,
+                          inactiveIcon: Icons.note_add_outlined,
+                          activeColor: Colors.lightBlueAccent,
+                          inactiveColor: Colors.white70,
+                          size: 22,
                         ),
                       ),
                       Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: AppScrubSlider(
+                            value: sliderPage.toInt(),
+                            min: 0,
+                            max: math.max(0, _pageCount - 1),
+                            enabled: _pageCount > 1,
+                            colors: _overlayColors,
                             activeTrackColor: Colors.white,
                             inactiveTrackColor: Colors.white24,
                             thumbColor: Colors.white,
-                            overlayColor: Colors.white12,
-                          ),
-                          child: Slider(
-                            min: 0,
-                            max: math.max(1, _pageCount - 1).toDouble(),
-                            value: sliderPage.toDouble(),
-                            onChangeStart: _pageCount <= 1
-                                ? null
-                                : (_) => _autoHideTimer?.cancel(),
-                            onChanged: _pageCount <= 1
-                                ? null
-                                : (value) => setState(
-                                    () => _sliderPage = value.round(),
-                                  ),
-                            onChangeEnd: _pageCount <= 1
-                                ? null
-                                : (value) async {
-                                    await _goToPage(value.round());
-                                    if (mounted && _chromeVisible) {
-                                      _scheduleChromeAutoHide();
-                                    }
-                                  },
+                            calloutSurfaceColor: const Color(0xFF1F1D1B),
+                            calloutTextColor: Colors.white,
+                            calloutSecondaryColor: Colors.white70,
+                            calloutBorderColor:
+                                Colors.white.withValues(alpha: 0.16),
+                            onChangeStart: () => _autoHideTimer?.cancel(),
+                            onChanged: (page) =>
+                                setState(() => _sliderPage = page),
+                            onChangeEnd: (page) async {
+                              await _goToPage(page);
+                              if (mounted && _chromeVisible) {
+                                _scheduleChromeAutoHide();
+                              }
+                            },
+                            calloutTitleBuilder: (page) =>
+                                '第 ${page + 1} / $_pageCount 页',
+                            calloutSubtitleBuilder: (page) {
+                              final pct = _pageCount <= 1
+                                  ? 100
+                                  : ((page / (_pageCount - 1)) * 100).round();
+                              return '阅读进度 $pct%';
+                            },
                           ),
                         ),
                       ),
                       TextButton(
                         style: TextButton.styleFrom(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
+                            horizontal: 8,
                             vertical: 6,
                           ),
                           minimumSize: const Size(0, 36),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         onPressed: _showPageJumpDialog,
-                        child: Text(
+                        child: AnimatedRollingText(
                           '${sliderPage + 1} / $_pageCount',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          numericValue: sliderPage + 1,
                           style: const TextStyle(
                             color: Colors.white,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
                         ),

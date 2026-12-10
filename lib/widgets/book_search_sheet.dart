@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../models/search_match.dart';
 import '../controllers/document_search_controller.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_sheet.dart';
+import 'pressable_scale.dart';
 
 class BookSearchSheet<T extends SearchMatch> extends StatefulWidget {
   final ReaderThemeColors colors;
@@ -121,18 +124,33 @@ class _BookSearchSheetState<T extends SearchMatch>
                     Icons.search_rounded,
                     color: widget.colors.secondary,
                   ),
-                  suffixIcon: _searching
-                      ? const Padding(
-                          padding: EdgeInsets.all(14),
-                          child: SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                  suffixIcon: AnimatedSwitcher(
+                    duration: AppMotion.fast,
+                    switchInCurve: AppMotion.controlCurve,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.72, end: 1.0)
+                            .animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: _searching
+                        ? const Padding(
+                            key: ValueKey<bool>(true),
+                            padding: EdgeInsets.all(14),
+                            child: SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        : IconButton(
+                            key: const ValueKey<bool>(false),
+                            onPressed: _search,
+                            icon: const Icon(Icons.arrow_forward_rounded),
                           ),
-                        )
-                      : IconButton(
-                          onPressed: _search,
-                          icon: const Icon(Icons.arrow_forward_rounded),
-                        ),
+                  ),
                 ),
               ),
             ),
@@ -141,80 +159,111 @@ class _BookSearchSheetState<T extends SearchMatch>
             Expanded(
               child: Column(
                 children: [
-                  if (_results.isNotEmpty)
-                    Padding(
+                  AppReveal(
+                    visible: _results.isNotEmpty,
+                    child: Padding(
                       padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: Text(
-                          _results.length == maxDocumentSearchResults
-                              ? '已显示前 $maxDocumentSearchResults 条，请增加关键词缩小范围'
-                              : '找到 ${_results.length} 条结果',
-                          style: TextStyle(
-                            color: widget.colors.secondary,
-                            fontSize: 12,
-                          ),
-                        ),
+                        child: _results.length == maxDocumentSearchResults
+                            ? Text(
+                                '已显示前 $maxDocumentSearchResults 条，请增加关键词缩小范围',
+                                style: TextStyle(
+                                  color: widget.colors.secondary,
+                                  fontSize: 12,
+                                ),
+                              )
+                            : AnimatedRollingNumber(
+                                value: _results.length,
+                                prefix: '找到 ',
+                                suffix: ' 条结果',
+                                style: TextStyle(
+                                  color: widget.colors.secondary,
+                                  fontSize: 12,
+                                ),
+                              ),
                       ),
                     ),
+                  ),
                   Expanded(
-                    child: _results.isEmpty
-                        ? Center(
-                            child: Text(
-                              _errorMessage ??
-                                  (_searched ? '没有找到匹配内容' : '输入关键词即可搜索本书全部正文'),
-                              style: TextStyle(
-                                color: _errorMessage == null
-                                    ? widget.colors.secondary
-                                    : widget.colors.accent,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.fast,
+                      switchInCurve: AppMotion.controlCurve,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: _results.isEmpty
+                          ? Center(
+                              key: ValueKey<String>(
+                                _errorMessage ?? (_searched ? 'empty' : 'idle'),
                               ),
-                            ),
-                          )
-                        : ListView.separated(
-                            padding: EdgeInsets.fromLTRB(
-                              0,
-                              8,
-                              0,
-                              8 + MediaQuery.paddingOf(context).bottom,
-                            ),
-                            itemCount: _results.length,
-                            separatorBuilder: (_, _) => Divider(
-                              height: 1,
-                              indent: 20,
-                              endIndent: 20,
-                              color: widget.colors.border,
-                            ),
-                            itemBuilder: (context, index) {
-                              final result = _results[index];
-                              return ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 6,
+                              child: Text(
+                                _errorMessage ??
+                                    (_searched
+                                        ? '没有找到匹配内容'
+                                        : '输入关键词即可搜索本书全部正文'),
+                                style: TextStyle(
+                                  color: _errorMessage == null
+                                      ? widget.colors.secondary
+                                      : widget.colors.accent,
                                 ),
-                                title: Text(
-                                  result.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: widget.colors.text,
-                                    fontWeight: FontWeight.w600,
+                              ),
+                            )
+                          : ListView.separated(
+                              key: ValueKey<int>(_results.length),
+                              padding: EdgeInsets.fromLTRB(
+                                0,
+                                8,
+                                0,
+                                8 + MediaQuery.paddingOf(context).bottom,
+                              ),
+                              itemCount: _results.length,
+                              separatorBuilder: (_, _) => Divider(
+                                height: 1,
+                                indent: 20,
+                                endIndent: 20,
+                                color: widget.colors.border,
+                              ),
+                              itemBuilder: (context, index) {
+                                final result = _results[index];
+                                return StaggeredEntrance(
+                                  index: index,
+                                  stepDelay: const Duration(milliseconds: 16),
+                                  slideY: 8.0,
+                                  child: PressableScale(
+                                    enabled: !_searching,
+                                    pressedScale: 0.985,
+                                    child: ListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 20,
+                                            vertical: 6,
+                                          ),
+                                      title: Text(
+                                        result.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: widget.colors.text,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      subtitle: Padding(
+                                        padding: const EdgeInsets.only(top: 5),
+                                        child: _buildHighlightedSnippet(result),
+                                      ),
+                                      trailing: Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: widget.colors.secondary,
+                                      ),
+                                      enabled: !_searching,
+                                      onTap: _searching
+                                          ? null
+                                          : () => widget.onSelect(result),
+                                    ),
                                   ),
-                                ),
-                                subtitle: Padding(
-                                  padding: const EdgeInsets.only(top: 5),
-                                  child: _buildHighlightedSnippet(result),
-                                ),
-                                trailing: Icon(
-                                  Icons.chevron_right_rounded,
-                                  color: widget.colors.secondary,
-                                ),
-                                enabled: !_searching,
-                                onTap: _searching
-                                    ? null
-                                    : () => widget.onSelect(result),
-                              );
-                            },
-                          ),
+                                );
+                              },
+                            ),
+                    ),
                   ),
                 ],
               ),

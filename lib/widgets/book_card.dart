@@ -3,11 +3,14 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_spacing.dart';
 import '../models/book.dart';
 import '../models/reader_settings.dart';
 import '../services/word_count_service.dart';
+import 'app_micro_interactions.dart';
 import 'pressable_scale.dart';
 
 /// A book card displayed on the library shelf
@@ -214,11 +217,18 @@ class _BookCardState extends State<BookCard> {
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: PressableScale(
-            child: InkWell(
-              onTap: widget.onTap,
-              onLongPress: widget.onLongPress,
-              overlayColor: WidgetStateProperty.all(Colors.transparent),
-              borderRadius: BorderRadius.circular(AppRadius.md),
+            child: AnimatedScale(
+              scale: widget.selectionMode && widget.selected ? 0.962 : 1.0,
+              duration: AppMotion.fast,
+              curve: AppMotion.controlCurve,
+              child: InkWell(
+                onTap: () {
+                  if (widget.selectionMode) HapticFeedback.selectionClick();
+                  widget.onTap();
+                },
+                onLongPress: widget.onLongPress,
+                overlayColor: WidgetStateProperty.all(Colors.transparent),
+                borderRadius: BorderRadius.circular(AppRadius.md),
               child: Padding(
                 padding: const EdgeInsets.all(BookCard._inset),
                 child: Column(
@@ -415,7 +425,9 @@ class _BookCardState extends State<BookCard> {
                             ),
                             if (widget.selectionMode)
                               Positioned.fill(
-                                child: DecoratedBox(
+                                child: AnimatedContainer(
+                                  duration: AppMotion.fast,
+                                  curve: AppMotion.controlCurve,
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(
                                       AppRadius.md,
@@ -430,33 +442,21 @@ class _BookCardState extends State<BookCard> {
                                     ),
                                     color: widget.selected
                                         ? palette.accent.withValues(alpha: 0.14)
-                                        : null,
+                                        : Colors.transparent,
                                   ),
                                   child: Align(
                                     alignment: Alignment.bottomRight,
                                     child: Padding(
                                       padding: const EdgeInsets.all(6),
-                                      child: Container(
-                                        decoration: widget.selected
-                                            ? null
-                                            : BoxDecoration(
-                                                shape: BoxShape.circle,
-                                                color: Colors.black.withValues(
-                                                  alpha: 0.34,
-                                                ),
-                                              ),
-                                        child: Icon(
-                                          widget.selected
-                                              ? Icons.check_circle_rounded
-                                              : Icons
-                                                    .radio_button_unchecked_rounded,
-                                          size: 20,
-                                          color: widget.selected
-                                              ? palette.accent
-                                              : Colors.white.withValues(
-                                                  alpha: 0.94,
-                                                ),
-                                        ),
+                                      child: AnimatedCheckBadge(
+                                        checked: widget.selected,
+                                        activeColor: palette.accent,
+                                        checkColor:
+                                            palette.accent.computeLuminance() >
+                                                    0.35
+                                                ? palette.background
+                                                : Colors.white,
+                                        size: 21,
                                       ),
                                     ),
                                   ),
@@ -502,18 +502,24 @@ class _BookCardState extends State<BookCard> {
                     const SizedBox(height: AppSpacing.xs),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(2),
-                      child: LinearProgressIndicator(
-                        value: progressPercent,
-                        backgroundColor: palette.border,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          palette.accent,
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween<double>(end: progressPercent),
+                        duration: AppMotion.slow,
+                        curve: AppMotion.controlCurve,
+                        builder: (context, value, _) => LinearProgressIndicator(
+                          value: value,
+                          backgroundColor: palette.border,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            palette.accent,
+                          ),
+                          minHeight: BookCard._progressHeight,
                         ),
-                        minHeight: BookCard._progressHeight,
                       ),
                     ),
                   ],
                 ),
               ),
+            ),
             ),
           ),
         ),

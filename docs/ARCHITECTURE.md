@@ -241,7 +241,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 |---|---|
 | `app_theme.dart` | 全局设计系统。定义暖米色调色板常量、阅读主题色 `ReaderThemeColors`（背景/正文/次级/头部/边框/强调；浅色、暖色、深色与 OLED 纯黑四套，跟随系统时在暖色与深色之间选择）、`getReaderTheme`（系统主题解析）、`systemUiOverlayStyle`（透明状态栏与导航栏，按背景亮度选择图标亮度），以及接入 `AppButtonStyles`、禁用 Material 水波纹的完整亮/暗两套 `ThemeData`。 |
 | `app_button_styles.dart` | 全应用按钮样式与弹性动效中心。统一输出 `FilledButton`、`ElevatedButton`、`OutlinedButton`、`TextButton`、`IconButton`、`SegmentedButton`、`Chip`、`Switch` 与 `Checkbox` 主题及覆盖样式，通过 `backgroundBuilder` 渲染 `_TactileButtonChrome` 实现全按钮（胶囊背景、描边、微光渐变与前景文字图标）整体弹性下压（含 55ms 保底按压脉冲与弹簧回弹），全局彻底消除黑色水波纹闪烁。 |
-| `app_motion.dart` | 动效令牌与开书过渡。集中全部时长与曲线令牌，包括非对称按压触感 `pressDown` (85ms) / `pressUp` (220ms) / `pressImpulseHold` (55ms)、页签高度过渡 `tabSwitch` (300ms)、悬浮弹窗 `sheet` (380ms) / `sheetClose` (250ms)、翻页 300ms、开书 680ms 与合书 540ms；`sheetCurve` 是贴边/悬浮面板与抽屉共用的曲线 `Cubic(0.32, 0.72, 0, 1)`，`exitOf` 给倒放关闭的路由换上翻转曲线，让退场也从快到慢；`buildFadeScaleRoute` 实现三阶段书香开页路由：封面快照提起放大、单页绕左缘翻开、阅读面接管，关闭按同一时间线倒放。 |
+| `app_motion.dart` | 动效令牌、物理弹簧预设与开书过渡。除既有时间/曲线令牌与 `buildFadeScaleRoute` 三阶段开页路由外，新增统一弹簧处方 `AppSpring`（`snappy` / `bouncy` / `fluid` / `gentle`）与基于真实 `SpringSimulation` 求值的 `AppSpringCurve`，让隐式动画与路由转场均可复用原生弹簧物理阻尼。 |
 | `app_overlay_theme.dart` | 阅读主题下的界面覆盖层。`AppOverlayTheme` 依据 `ReaderThemeColors` 现场派生整套主题（通过 `AppButtonStyles` 统管全套按钮、分段控件、Chip、Switch、Checkbox，及输入框、对话框、抽屉、菜单、Tooltip、滑条、ListTile），全局置为 `NoSplash` 与全透明覆盖层，保证任何页面上浮出的控件与当前阅读纸色一致且点击不黑闪。 |
 | `app_spacing.dart` | 间距与圆角令牌。`AppSpacing`（4/8/12/16/24/32）与 `AppRadius`（8/12/16/24 胶囊/28 悬浮弹窗）。 |
 
@@ -249,13 +249,15 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 
 | 文件 | 作用 |
 |---|---|
-| `app_toast.dart` | 全局悬浮灵动胶囊轻提示（`AppToast`）。基于根 `OverlayEntry` + `RepaintBoundary` 纯合成层驱动（零毛玻璃与零底层重绘），按正文长度自适应紧凑胶囊/圆角卡宽度，底色、微光渐变、描边、文字、柔和阴影与语义徽标完整跟随当前书籍/页面主题（浅色、暖色、深色、纯黑）；支持 `SpringSimulation` 弹簧上浮、连续触发时的原地宽幅形变（`AnimatedSize` + 微弹不闪烁）、语义色徽标/高亮色珠/加载指示与下滑轻触关闭，并始终浮于面板和对话框之上且不拦截外部操作。 |
-| `app_dialog.dart` | 应用统一对话框。`showAppDialog` 捕获主题上下文并控制入场/退场时长与遮罩透明度，`_AppDialogRoute` 在淡入的同时从 96% 尺寸居中放大，退场使用翻转曲线；`AppDialog` 规范内边距与最大宽度；`AppDestructiveButton` 以错误色呈现破坏性操作（填充或描边两态）。 |
-| `app_sheet.dart` | 应用统一全沉浸底部面板。`showAppSheet` 通过轻量 `ModalBottomSheetRoute` 承载可滚动面板（无毛玻璃模糊，保留背景正文可见与低开销）并补齐 `sheetCurve` 入场与翻转退场；`AppSheetSurface` 保持 28dp 顶部圆角、纸面直达屏幕底部全沉浸与平滑 `AnimatedSize` 高度形变；`AppSheetDragHandle` 融入 `AppSheetHeader` 或各无顶栏滚动区顶部，避免遮挡裁切滚动内容。 |
-| `app_popup_menu.dart` | 主题化弹出菜单。`AppPopupMenuButton` 自行计算锚点矩形后调用 `showMenu`，限定宽度并绘制选中态（勾选图标与强调底色）；可选的 `menuRightInset` 把菜单右缘钉在距屏幕右边固定距离处，用于与下方内容列对齐；`AppMenuEntry` 携带值、标签、图标与选中标记。 |
+| `app_toast.dart` | 全局悬浮灵动胶囊轻提示（`AppToast`）。基于根 `OverlayEntry` + `RepaintBoundary` 纯合成层驱动（零毛玻璃与零底层重绘），按正文长度自适应紧凑胶囊/圆角卡宽度，底色、微光渐变、描边、文字、柔和阴影与语义徽标完整跟随当前书籍/页面主题（浅色、暖色、深色、纯黑）；支持 `SpringSimulation` 弹簧上浮、连续触发时的原地宽幅形变（`AnimatedSize` + 微弹不闪烁）、错误态水平阻尼微震、可选行内操作胶囊（如删除书签/笔记后的「撤销」与底部细线倒计时条）、语义色徽标/高亮色珠/加载指示与下滑轻触关闭，并始终浮于面板和对话框之上且不拦截外部操作。 |
+| `app_dialog.dart` | 应用统一对话框。`showAppDialog` 捕获主题上下文并控制入场/退场时长与遮罩透明度，`_AppDialogRoute` 以 `AppSpringCurve.bouncy` 弹性曲线从 91% 尺寸微浮居中到达并快速利落退场；`AppDialog` 规范内边距与最大宽度；`AppDestructiveButton` 以错误色呈现破坏性操作（填充或描边两态）。 |
+| `app_sheet.dart` | 应用统一全沉浸底部面板。`showAppSheet` 通过轻量 `ModalBottomSheetRoute` 承载可滚动面板（无毛玻璃模糊，保留背景正文可见与低开销）并补齐 `sheetCurve` 入场与翻转退场；`AppSheetSurface` 保持 28dp 顶部圆角、纸面直达屏幕底部全沉浸、切换主题时背景/边线平滑过渡及平滑 `AnimatedSize` 高度形变；`AppActionSheet` 菜单项接入轻量交错入场与按压弹性缩放；`AppSheetDragHandle` 融入 `AppSheetHeader` 或各无顶栏滚动区顶部。 |
+| `app_popup_menu.dart` | 主题化弹簧锚点弹出菜单。`AppPopupMenuButton` 通过自定义 `_AppPopoverMenuRoute` 替换原生线性裁剪 `showMenu`，沿锚点角落执行 `0.90 → 1.0` 弹簧缩放与微幅位移动画、菜单项交错呈现、行按压弹性反馈及触觉刻度；可选的 `menuRightInset` 把菜单右缘钉在距屏幕右边固定距离处以对齐内容列。 |
+| `app_micro_interactions.dart` | 通用高频微交互原语集合。包含方向感知弹簧滚动数字/读数 `AnimatedRollingText` / `AnimatedRollingNumber`、自绘笔触勾线弹簧徽标 `AnimatedCheckBadge`、`复制 → ✓ 已复制` 原地形变按钮 `AppCopyMorphButton` / `AppCopyMorphIconButton`、弹簧状态图标 `AnimatedPopIcon`、单次交错入场 `StaggeredEntrance` 及高度+渐显+位移组合显现容器 `AppReveal`。 |
+| `app_scrub_slider.dart` | 指尖跟手弹性进度滑轨（`AppScrubSlider`）。静止时为纤细 4dp 轨道与圆钮，触碰首帧即以弹簧物理展开轨厚与圆钮，并在指尖正上方经 `CompositedTransformFollower` 弹出视口边界钳制的悬浮实时读数胶囊（滚动数字 + 章节名/进度百分比）与离散刻度轻触感；用于文字阅读页底部章节快拖与 PDF 底部页码快拖。 |
 | `app_segmented_control.dart` | 弹簧物理滑块分段控件与切页过渡（`AppSegmentOption`、`AppSegmentedControl`、`AppTabTransition`）。基于 `SpringSimulation` 实现可打断弹簧滑动、按运动速度液态拉伸、图标文字随滑块位置实时渐变着色及轻触感反馈（提供悬浮浅色/深色卡与强调色滑块两套变体）；`AppTabTransition` 提供方向感知横向微滑、淡入淡出与平滑高度形变。 |
 | `app_choice_pill.dart` | 弹性动画胶囊选项组件（`AppChoicePill`）。全面替代原生 `ChoiceChip` / `FilterChip` / `ActionChip`，提供平滑底色/描边/微光阴影过渡、选中弹簧跃动与无跳动宽度切换。 |
-| `app_switch.dart` | 液态拉伸开关组件（`AppSwitch`、`AppSwitchTile`）。全面替代 `SwitchListTile.adaptive`，按压与切换过程中圆钮横向液态拉伸并伴随弹簧滑动与柔和行按压高亮。 |
+| `app_switch.dart` | 真实弹簧物理液态开关组件（`AppSwitch`、`AppSwitchTile`）。由 `SpringSimulation` 驱动，支持轻触切换与左右跟手拖拽切换，圆钮随运动速度与按压动态液态拉伸并伴随轨道颜色实时插值与触觉刻度。 |
 | `pressable_scale.dart` | 保底弹簧按压反馈。用 `Listener` 监听原始指针事件并由 `AnimationController` + `SpringSimulation` 驱动，确保即便是极短轻触也能完整压下并弹性回弹，且不劫持内部点击手势。 |
 | `side_drawer.dart` | 左侧滑出抽屉。`showSideDrawer` 推入自绘遮罩的弹出路由：拖动时面板与手指 1:1 同步，遮罩透明度由同一拖动量换算；松手时速度超过 200 像素/秒按方向决定，否则拖过四成宽度才关闭；关闭从松手位置接着滑出，未关闭则以临界阻尼弹簧带着松手速度回位，回位途中可以再次抓住。书架全局设置使用它。 |
 | `book_card.dart` | 书架书卡。封面区域复现背景书脊与渐变遮罩（三明治分层供开书动画采样），显示封面图或首字占位；以章节进度与章内进度折算整体百分比，PDF 显示页数口径；可用性受损时角标提示丢失原因；支持 `selectionMode` 多选状态，在封面叠层边缘描边并在右下角绘制圆点勾选徽标（不改变 `paintedHeight` 高度计算）；语义化拼接无障碍标签。 |
@@ -266,19 +268,19 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `reader_notes_hub_sheet.dart` | 阅读页综合“笔记与书签”面板。三分栏检索过滤（全部/批注/书签、颜色、分类、排序），支持直接新增笔记、导出 Markdown 与生成金句卡。 |
 | `reader_quote_card_sheet.dart` | 高清金句卡片工作室。提供宣纸书笺、墨韵深夜、素雅留白与典藏色卡四种模版及细节开关，导出高分辨率 `.png` 图片或复制纯文本。 |
 | `reader_note_card.dart` | 笔记列表卡片通用组件。展示颜色边条、分类标签、摘录原文、用户想法、自定义 `#标签` 与快捷操作栏，在单书面板与跨书笔记本共用。 |
-| `reader_selection_toolbar.dart` | 自绘选区悬浮工具栏。集五色荧光点选、四类划线样式切换、写笔记、金句卡、复制、翻译、搜索、分享与全选于一体。 |
+| `reader_selection_toolbar.dart` | 自绘选区悬浮工具栏。支持弹簧锚点弹出与选区拖拽平滑跟随、五色荧光按压回弹、四类划线样式弹簧滑动指示胶囊、写笔记、金句卡、复制、翻译、搜索、分享与全选。 |
 | `pdf_page_text_sheet.dart` | PDF 单页文字面板。把文字层或 OCR 结果放入可选区面板，除复制、分享与系统文字动作外新增直达“写笔记”。 |
 | `book_search_sheet.dart` | 书内搜索面板。泛型绑定 `SearchMatch`，防重复提交与过期回包（串号丢弃）；按命中区间绘制加粗高亮片段；结果为空、尚未搜索或出错分态展示，达上限提示缩小关键词。 |
-| `reader_settings_sheet.dart` | 阅读设置面板。字号、行高、字体（组合 `FontSettingsSection`）、粗细、页边距、段距、阅读模式与翻页效果、主题全部接入统一的弹簧物理 `AppSegmentedControl`（强调色滑块变体）；`_RollingModeDescription` 用于阅读模式说明的上下滚动切换；仿真模式才显示翻页效果选项。系统省电模式开启且选中仿真翻页时，翻页效果下方提示暂以平滑翻页显示。 |
+| `reader_settings_sheet.dart` | 阅读设置面板。字号、行高、字体（组合 `FontSettingsSection`）、粗细、页边距、段距、阅读模式与翻页效果、主题全部接入统一的弹簧物理 `AppSegmentedControl`（强调色滑块变体），每项标题右侧附实时滚动读数 `AnimatedRollingText`；`_RollingModeDescription` 用于阅读模式说明的上下滚动切换；仿真模式经 `AppReveal` 平滑展开翻页效果选项。 |
 | `font_settings_section.dart` | 字体选择区。基于 `AppSegmentedControl` 的系统/宋体/楷体/导入四选一弹簧滑块加导入按钮，导入槽副标题显示字体名并在无导入字体时禁用。 |
 | `global_settings_sheet.dart` | 全局设置侧栏（书架左上角打开），根部使用带圆角与底色的 `Material` 并接入 `AppSwitchTile` 液态开关。集中隐私书架入口、“阅读恢复”冷启动开关、“读书笔记/隐私笔记本”入口（`onOpenNotes`）、“数据安全与备份”入口（`onOpenBackup`）、字体区、外部应用默认项清除、自动检查更新开关、手动检查更新入口、存储空间区与开源许可页入口；版本号由书架层传入。同文件的 `StorageUsageSection` 自行异步统计并展示分类占用，提供清理缓存与重新统计；`formatStorageBytes` 负责字节展示。 |
 | `library_backup_sheet.dart` | 便携压缩包 (`.zip`) 导出与非破坏性合并恢复交互面板。 |
 | `data_safety_sheet.dart` | 数据安全与备份统一面板。以平滑分段页签整合“防卸载守护目录”（支持系统 SAF 直达 `Documents` 与“应用内自选目录（高级）”双绑定模式、状态看板、配额选择、增量同步、核验清理、解绑清空与一键恢复）与“便携压缩包 (.zip)”。 |
 | `vault_directory_picker_sheet.dart` | 主题化应用内守护目录浏览器（高级模式）。按需引导开启“管理所有文件”权限，提供 `Documents` / `Download` / 内部存储快捷跳转、面包含已有 `ReadVibe_Vault` 备份徽标、安全新建子文件夹及一键选中绑定。 |
-| `library_batch_bar.dart` | 书架多选底栏。多选模式下提供批量设组（“分组”）、“移入隐私”/“移出隐私”与批量“删除”操作。 |
+| `library_batch_bar.dart` | 书架多选悬浮胶囊底栏。多选模式下以弹性上浮圆角胶囊底座呈现滚动已选计数徽标与批量设组（“分组”）、“移入隐私”/“移出隐私”、批量“删除”操作。 |
 | `library_group_bar.dart` | 书架分组筛选与管理控件。包含水平分组胶囊栏 `LibraryGroupBar`（支持尾部 `onClose` 收起按钮）、自定义分组管理面板 `showShelfGroupManagerSheet`（新建/重命名/删除）及单本与三态批量分配面板 `showAssignBookGroupsSheet`。 |
 | `library_reorder_grid.dart` | 书架网格展示、拖动排序视图与固定视口物理边界 `PinnedShelfScrollPhysics`。 |
-| `private_shelf_sheets.dart` | 隐私书架的交互面板。`_PinSheet` 自绘 6 位数字键盘，同时承担创建密码和验证密码两种用途。由于键盘是自绘的，系统输入法接触不到密码。`unlockPrivateShelf` 先调起默认的生物验证，失败或取消后再显示密码键盘。忘记密码的时候，已开启的生物验证可以用来重设密码。两种验证都没开启时，只能交由调用方清空隐私书架。`showPrivateShelfSettings` 负责开关指纹和人脸、选择默认方式、修改密码与关闭隐私书架，开启某一种之前会先验证一次。 |
+| `private_shelf_sheets.dart` | 隐私书架的交互面板。`_PinSheet` 自绘 6 位圆角密码格与数字键盘，支持逐位弹簧跃动、错码红闪阻尼微震与校验通过时的左到右绿色波浪级联确认及锁标形变；由于键盘是自绘的，系统输入法接触不到密码。`unlockPrivateShelf` 先调起默认的生物验证，失败或取消后再显示密码键盘。忘记密码的时候，已开启的生物验证可以用来重设密码；两种验证都没开启时由调用方清空隐私书架。`showPrivateShelfSettings` 负责开关指纹和人脸、选择默认方式、修改密码与关闭隐私书架。 |
 | `library_search_controls.dart` | 书架搜索与筛选用控件。`LibraryFilterButton` 弹出筛选菜单（支持格式与状态筛选、`显示/隐藏分组栏`切换与直选自定义分组，当前项打勾，菜单右缘与书架网格右边线对齐）；`LibrarySearchControls` 组合圆角搜索框（可清除）与激活筛选 `InputChip`。 |
 | `release_notes_view.dart` | 更新说明结构化渲染组件。基于 `release_notes_markdown.dart` 的解析节点与 `AppOverlayTheme` 浅/暖/深/纯黑主题配色渲染标题竖条、行内代码微底色、悬挂缩进列表、引用/Alert、水平可滚代码块与表格及底部 SHA-256 校验框。 |
 | `app_update_dialog.dart` | 新版本对话框。缓存解析后的更新说明节点并用随主题着色的 `RawScrollbar` 与可滚动视口通过 `ReleaseNotesView` 渲染，展示安装包体积，一个按钮串起下载、校验与调起安装三步；测速阶段显示不定进度条，下载中显示线路、百分比与实时速率且可随时取消；下载成功后失败重试不再重复下载，安装权限缺失时提示去系统设置开启后直接重试。 |
@@ -297,7 +299,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | 文件 | 作用 |
 |---|---|
 | `reader_mode_views.dart` | 文字阅读页三种阅读模式（分章、有界滑动窗口连续滚动、仿真）视图构建、`SliverVariedExtentList.builder` 布局与零漂移锚点对齐实现。 |
-| `reader_overlay_bars.dart` | 文字阅读页顶部/底部浮动菜单栏及按行界自动计算内边距的展开逻辑。 |
+| `reader_overlay_bars.dart` | 文字阅读页顶部/底部浮动菜单栏、滚动章节读数、书签弹簧图标、多章底部快拖进度滑轨（带实时章节悬浮预览气泡）及按行界自动计算内边距的展开逻辑。 |
 | `reader_page_turn.dart` | 仿真/平滑翻页手势拖拽处理、页角跟随、弹簧惯性收尾及邻页预热渲染。 |
 | `reader_sheets_and_links.dart` | 文字阅读页目录/搜索/书签/编辑/设置五面板协调、EPUB 站内引用跳转与脚注弹窗。 |
 

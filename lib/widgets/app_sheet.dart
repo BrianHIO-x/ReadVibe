@@ -4,6 +4,7 @@ import '../theme/app_motion.dart';
 import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'pressable_scale.dart';
 
 Future<T?> showAppSheet<T>({
@@ -128,7 +129,9 @@ class AppSheetSurface extends StatelessWidget {
 
     return AppOverlayTheme(
       colors: colors,
-      child: DecoratedBox(
+      child: AnimatedContainer(
+        duration: reduced ? Duration.zero : AppMotion.normal,
+        curve: AppMotion.controlCurve,
         decoration: BoxDecoration(
           borderRadius: radius,
           boxShadow: [
@@ -142,10 +145,13 @@ class AppSheetSurface extends StatelessWidget {
         child: ClipRRect(
           borderRadius: radius,
           child: Material(
-            color: colors.headerBg,
+            color: Colors.transparent,
             surfaceTintColor: Colors.transparent,
-            child: DecoratedBox(
+            child: AnimatedContainer(
+              duration: reduced ? Duration.zero : AppMotion.normal,
+              curve: AppMotion.controlCurve,
               decoration: BoxDecoration(
+                color: colors.headerBg,
                 borderRadius: radius,
                 border: Border(
                   top: BorderSide(color: rimColor, width: 0.9),
@@ -297,7 +303,18 @@ class AppActionSheet extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: children,
+                children: [
+                  for (var i = 0; i < children.length; i++)
+                    StaggeredEntrance(
+                      index: i,
+                      stepDelay: const Duration(milliseconds: 16),
+                      slideY: 8.0,
+                      child: PressableScale(
+                        pressedScale: 0.982,
+                        child: children[i],
+                      ),
+                    ),
+                ],
               ),
             ),
           ],

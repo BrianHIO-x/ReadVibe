@@ -23,12 +23,19 @@ import 'package:readvibe/theme/app_overlay_theme.dart';
 import 'package:readvibe/theme/app_theme.dart';
 import 'package:readvibe/screens/library_notes_screen.dart';
 import 'package:readvibe/widgets/app_dialog.dart';
+import 'package:readvibe/widgets/app_micro_interactions.dart';
+import 'package:readvibe/widgets/app_popup_menu.dart';
+import 'package:readvibe/widgets/app_scrub_slider.dart';
 import 'package:readvibe/widgets/app_segmented_control.dart';
 import 'package:readvibe/widgets/app_switch.dart';
+import 'package:readvibe/widgets/app_toast.dart';
 import 'package:readvibe/widgets/book_card.dart';
 import 'package:readvibe/widgets/chapter_editor_sheet.dart';
 import 'package:readvibe/widgets/data_safety_sheet.dart';
+import 'package:readvibe/widgets/library_batch_bar.dart';
+import 'package:readvibe/widgets/private_shelf_sheets.dart';
 import 'package:readvibe/widgets/reader_note_quick_sheet.dart';
+import 'package:readvibe/widgets/reader_selection_toolbar.dart';
 import 'package:readvibe/widgets/reader_settings_sheet.dart';
 import 'package:readvibe/widgets/vault_directory_picker_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -492,6 +499,211 @@ void main() {
 
       fakeGateway.annotationsCompleter.complete(const <PdfTextAnnotation>[]);
       await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+      MotionService.resetForTesting();
+    },
+  );
+
+  testWidgets(
+    'upgraded spring micro-interactions, live scrubber, popover menu, undo toast, and PIN pad work without overflow or pending timers',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.reset);
+
+      final lightColors = AppTheme.getReaderTheme(ReaderThemeMode.light);
+      final darkColors = AppTheme.getReaderTheme(ReaderThemeMode.black);
+
+      // 1. Live scrub slider + rolling number + spring switch + popover menu + copy morph + floating batch bar + selection toolbar
+      var scrubVal = 1;
+      int? committedVal;
+      var switchVal = false;
+      String? pickedMenu;
+      var undoClicked = false;
+      var copiedCount = 0;
+      var noteStyle = NoteStyle.highlight;
+
+      await tester.pumpWidget(
+        _harness(
+          colors: lightColors,
+          textScale: 1.5,
+          child: StatefulBuilder(
+            builder: (context, setInner) => SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AnimatedRollingNumber(
+                    value: scrubVal + 1,
+                    prefix: '第 ',
+                    suffix: ' 章',
+                    style: TextStyle(color: lightColors.text, fontSize: 16),
+                  ),
+                  AppScrubSlider(
+                    value: scrubVal,
+                    min: 0,
+                    max: 9,
+                    colors: lightColors,
+                    onChanged: (v) => setInner(() => scrubVal = v),
+                    onChangeEnd: (v) => setInner(() => committedVal = v),
+                    calloutTitleBuilder: (v) => '${v + 1} / 10 章',
+                    calloutSubtitleBuilder: (v) => '示例章节 ${v + 1}',
+                  ),
+                  AppSwitchTile(
+                    value: switchVal,
+                    onChanged: (v) => setInner(() => switchVal = v),
+                    title: const Text('交互弹簧开关'),
+                    colors: lightColors,
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      AppPopupMenuButton<String>(
+                        colors: lightColors,
+                        tooltip: '测试弹出菜单',
+                        icon: const Icon(Icons.more_vert),
+                        onSelected: (v) => setInner(() => pickedMenu = v),
+                        entries: const [
+                          AppMenuEntry(
+                            value: 'a',
+                            label: '选项一',
+                            icon: Icons.star_outline_rounded,
+                            selected: true,
+                          ),
+                          AppMenuEntry(
+                            value: 'b',
+                            label: '选项二',
+                            icon: Icons.tune_rounded,
+                            dividerBefore: true,
+                          ),
+                        ],
+                      ),
+                      AppCopyMorphButton(
+                        label: '全部复制',
+                        colors: lightColors,
+                        onCopy: () async => copiedCount++,
+                      ),
+                      TextButton(
+                        onPressed: () => AppToast.show(
+                          context,
+                          '已删除书签',
+                          colors: lightColors,
+                          actionLabel: '撤销',
+                          onAction: () => undoClicked = true,
+                        ),
+                        child: const Text('show_undo_toast'),
+                      ),
+                    ],
+                  ),
+                  LibraryBatchBar(
+                    colors: darkColors,
+                    selectedCount: 3,
+                    privateMode: false,
+                    onAssignGroups: () {},
+                    onTogglePrivate: () {},
+                    onDelete: () {},
+                  ),
+                  SizedBox(
+                    height: 240,
+                    child: ReaderSelectionToolbar(
+                      anchors: const TextSelectionToolbarAnchors(
+                        primaryAnchor: Offset(180, 190),
+                      ),
+                      colors: lightColors,
+                      activeStyle: noteStyle,
+                      onStyleChanged: (s) => setInner(() => noteStyle = s),
+                      onQuickHighlight: (_) {},
+                      onCopy: () {},
+                      onTranslate: () {},
+                      onSearch: () {},
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.takeException(), isNull);
+
+      // Drag scrub slider across track -> callout appears and commits value
+      final sliderCenter = tester.getCenter(find.byType(AppScrubSlider));
+      final gesture = await tester.startGesture(sliderCenter);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      await gesture.moveBy(const Offset(110, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.textContaining('/ 10 章'), findsAtLeastNWidgets(1));
+      await gesture.up();
+      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+      expect(committedVal, isNotNull);
+      expect(committedVal!, greaterThan(1));
+
+      // Tap switch -> toggles cleanly
+      await tester.tap(find.byType(AppSwitch));
+      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+      expect(switchVal, isTrue);
+
+      // Open custom spring popover menu and pick second entry
+      await tester.tap(find.byTooltip('测试弹出菜单'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('选项二'), findsOneWidget);
+      await tester.tap(find.text('选项二'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      expect(pickedMenu, 'b');
+
+      // Copy morph button -> morphs to 已复制 and reverts cleanly
+      await tester.tap(find.text('全部复制'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(copiedCount, 1);
+      expect(find.text('已复制'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1600));
+      expect(find.text('全部复制'), findsOneWidget);
+
+      // Undo toast -> tap Undo invokes callback and dismisses cleanly
+      await tester.tap(find.text('show_undo_toast'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('撤销'), findsOneWidget);
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 350));
+      expect(undoClicked, isTrue);
+
+      // Switch selection toolbar style pill
+      await tester.tap(find.byTooltip('直线'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      expect(noteStyle, NoteStyle.underline);
+
+      // 2. PrivateShelfPinPad renders cleanly in OLED Black theme with zero overflow
+      await tester.pumpWidget(
+        _harness(
+          colors: darkColors,
+          child: SingleChildScrollView(
+            child: PrivateShelfPinPad(
+              lock: PrivateShelfLock(),
+              colors: darkColors,
+              title: '输入隐私书架密码',
+              verifying: true,
+              purpose: '进入隐私书架',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('1'));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.text('2'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 350));
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox.shrink());

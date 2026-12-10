@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_sheet.dart';
 import 'app_toast.dart';
 
@@ -180,14 +181,15 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
                         ),
                       ),
                     ),
-                    TextButton.icon(
-                      onPressed: () async {
+                    AppCopyMorphButton(
+                      label: '全部复制',
+                      copiedLabel: '已复制',
+                      colors: colors,
+                      onCopy: () async {
                         await Clipboard.setData(ClipboardData(text: body));
                         if (!context.mounted) return;
                         AppToast.success(context, '本页文字已复制', colors: colors);
                       },
-                      icon: const Icon(Icons.copy_rounded, size: 18),
-                      label: const Text('全部复制'),
                     ),
                   ],
                 ),

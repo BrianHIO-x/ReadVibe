@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../models/library_filter.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_popup_menu.dart';
 
 sealed class _FilterMenuAction {
@@ -140,20 +142,33 @@ class LibrarySearchControls extends StatelessWidget {
               color: colors.secondary,
               size: 21,
             ),
-            suffixIcon: controller.text.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: '清除搜索',
-                    onPressed: () {
-                      controller.clear();
-                      onChanged();
-                    },
-                    icon: Icon(
-                      Icons.close_rounded,
-                      color: colors.secondary,
-                      size: 20,
+            suffixIcon: AnimatedSwitcher(
+              duration: AppMotion.fast,
+              switchInCurve: AppMotion.controlCurve,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.72, end: 1.0).animate(anim),
+                  child: child,
+                ),
+              ),
+              child: controller.text.isEmpty
+                  ? const SizedBox.shrink(key: ValueKey<bool>(false))
+                  : IconButton(
+                      key: const ValueKey<bool>(true),
+                      tooltip: '清除搜索',
+                      onPressed: () {
+                        controller.clear();
+                        onChanged();
+                      },
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: colors.secondary,
+                        size: 20,
+                      ),
                     ),
-                  ),
+            ),
             filled: true,
             fillColor: colors.headerBg,
             isDense: true,
@@ -166,8 +181,9 @@ class LibrarySearchControls extends StatelessWidget {
             focusedBorder: border(colors.accent),
           ),
         ),
-        if (filter != ShelfFilter.all)
-          Padding(
+        AppReveal(
+          visible: filter != ShelfFilter.all,
+          child: Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -202,6 +218,7 @@ class LibrarySearchControls extends StatelessWidget {
               ],
             ),
           ),
+        ),
       ],
     );
   }

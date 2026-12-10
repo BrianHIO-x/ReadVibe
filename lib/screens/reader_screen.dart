@@ -32,6 +32,8 @@ import '../services/book_search_service.dart';
 import '../services/motion_service.dart';
 import '../services/storage_service.dart';
 import '../services/storage/chapter_disk_store.dart' show LazyChapter;
+import '../widgets/app_micro_interactions.dart';
+import '../widgets/app_scrub_slider.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/app_sheet.dart';
 import '../widgets/chapter_list.dart';
@@ -100,6 +102,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   late Book _book;
   late ReaderSettings _settings;
   late int _chapterIndex;
+  int? _scrubChapterIndex;
   bool _showOverlay = false;
   // How far each reader bar reaches past its own content, so its inner edge
   // falls between two lines of text instead of across one.

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/reader_note.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'pressable_scale.dart';
 
 /// Shared visual card presenting a quote highlight, thought note, category pill,
@@ -238,11 +239,10 @@ class ReaderNoteCard extends StatelessWidget {
                               color: colors.secondary,
                               onPressed: onEdit,
                             ),
-                            _ActionIcon(
-                              icon: Icons.copy_rounded,
-                              tooltip: '复制',
+                            AppCopyMorphIconButton(
+                              onCopy: onCopy,
                               color: colors.secondary,
-                              onPressed: onCopy,
+                              successColor: swatch,
                             ),
                             _ActionIcon(
                               icon: Icons.delete_outline_rounded,

@@ -3,8 +3,78 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import 'app_theme.dart';
+
+/// Unified physical spring prescriptions driving ReadVibe's tactile motion.
+///
+/// Tuning follows real underdamped / critically-damped mechanics: instant
+/// initial velocity response with an organic, non-wobbly settle.
+class AppSpring {
+  AppSpring._();
+
+  /// Crisp micro-snaps (checkmarks, icon pops, press rebounds).
+  static const snappy = SpringDescription(
+    mass: 1.0,
+    stiffness: 520.0,
+    damping: 31.0,
+  );
+
+  /// Subtle buoyant settle (popover menus, floating capsules, selection badges,
+  /// copy morphs, dialog arrivals).
+  static const bouncy = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 24.0,
+  );
+
+  /// Smooth, critically-balanced glide (segmented pills, switches, rolling
+  /// digits, live scrubber callouts).
+  static const fluid = SpringDescription(
+    mass: 1.0,
+    stiffness: 360.0,
+    damping: 29.0,
+  );
+
+  /// Calm structural transitions (layout reveals, card settles).
+  static const gentle = SpringDescription(
+    mass: 1.0,
+    stiffness: 290.0,
+    damping: 28.0,
+  );
+}
+
+/// A [Curve] evaluated from a real [SpringSimulation] so implicit Flutter
+/// widgets ([AnimatedContainer], [AnimatedSlide], [AnimatedSize], etc.) gain
+/// authentic spring physics without managing custom controllers.
+class AppSpringCurve extends Curve {
+  AppSpringCurve({
+    SpringDescription spring = AppSpring.fluid,
+    double velocity = 0.0,
+  }) : _simulation = SpringSimulation(spring, 0.0, 1.0, velocity);
+
+  final SpringSimulation _simulation;
+
+  static final snappy = AppSpringCurve(spring: AppSpring.snappy);
+  static final bouncy = AppSpringCurve(spring: AppSpring.bouncy);
+  static final fluid = AppSpringCurve(spring: AppSpring.fluid);
+  static final gentle = AppSpringCurve(spring: AppSpring.gentle);
+
+  @override
+  double transformInternal(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    // Map normalized [0, 1] into ~0.62s of simulated spring time so the tail
+    // smoothly approaches 1.0 and blends cleanly to exact 1.0 at the endpoint.
+    final raw = _simulation.x(t * 0.62);
+    if (t > 0.88) {
+      final blend = (t - 0.88) / 0.12;
+      return raw + (1.0 - raw) * blend;
+    }
+    return raw;
+  }
+}
 
 /// Shared motion tokens: durations and curves used across every hand-rolled
 /// animation in the app. Mirrors the token style of AppSpacing/AppRadius —
