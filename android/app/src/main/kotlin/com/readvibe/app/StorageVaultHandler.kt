@@ -18,8 +18,12 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Manages the uninstall-proof ReadVibe_Vault directory across both SAF
@@ -57,7 +61,8 @@ class StorageVaultHandler(
     private val channel = MethodChannel(messenger, "com.readvibe.app/storage_vault")
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val cancelled = AtomicBoolean(false)
+    private val cancelGeneration = AtomicLong(0L)
+    private val stagingSequence = AtomicInteger(0)
     @Volatile private var disposed = false
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingAllFilesResult: MethodChannel.Result? = null
@@ -67,7 +72,10 @@ class StorageVaultHandler(
     init {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "pickTree" -> launchTreePicker(result)
+                "pickTree" -> launchTreePicker(
+                    initialTreeUri = call.argument("initialTreeUri"),
+                    result = result,
+                )
                 "allFilesAccessStatus" -> runAsync(result) { allFilesAccessStatusMap() }
                 "requestAllFilesAccess" -> launchAllFilesSettings(result)
                 "listLocalDirectories" -> runAsync(result) {
@@ -109,20 +117,20 @@ class StorageVaultHandler(
                     val uri = requireTreeUri(call.argument("treeUri"))
                     listVaultEntries(uri)
                 }
-                "readVaultFileToCache" -> runAsync(result) {
+                "readVaultFileToCache" -> runAsync(result) { opGen ->
                     val uri = requireTreeUri(call.argument("treeUri"))
                     val relPath = requireValidRelPath(call.argument("relativePath"))
                     val maxBytes = (call.argument<Number>("maxBytes")?.toLong()
                         ?: MAX_STREAM_READ_BYTES).coerceIn(1L, MAX_STREAM_READ_BYTES)
-                    streamVaultFileToCache(uri, relPath, maxBytes)
+                    streamVaultFileToCache(uri, relPath, maxBytes, opGen)
                 }
-                "writeCacheFileToVault" -> runAsync(result) {
+                "writeCacheFileToVault" -> runAsync(result) { opGen ->
                     val uri = requireTreeUri(call.argument("treeUri"))
                     val relPath = requireValidRelPath(call.argument("relativePath"))
                     val sourcePath = call.argument<String>("sourcePath")
                         ?: throw IllegalArgumentException("缺失源文件")
                     val quotaBytes = call.argument<Number>("maxVaultBytes")?.toLong() ?: 0L
-                    streamCacheFileToVault(uri, sourcePath, relPath, quotaBytes)
+                    streamCacheFileToVault(uri, sourcePath, relPath, quotaBytes, opGen)
                 }
                 "deleteVaultFile" -> runAsync(result) {
                     val uri = requireTreeUri(call.argument("treeUri"))
@@ -134,7 +142,7 @@ class StorageVaultHandler(
                     purgeVaultRoot(uri)
                 }
                 "cancelOperations" -> {
-                    cancelled.set(true)
+                    cancelGeneration.incrementAndGet()
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -142,31 +150,38 @@ class StorageVaultHandler(
         }
     }
 
-    private fun runAsync(result: MethodChannel.Result, block: () -> Any?) {
+    private fun isCancelled(opGen: Long): Boolean =
+        disposed || cancelGeneration.get() != opGen
+
+    private fun runAsync(result: MethodChannel.Result, block: (Long) -> Any?) {
         if (disposed) {
             result.error("DISPOSED", "服务已关闭", null)
             return
         }
-        cancelled.set(false)
-        worker.execute {
-            try {
-                val value = block()
-                postMain {
-                    if (!disposed) result.success(value)
-                }
-            } catch (error: Throwable) {
-                val code = when (error) {
-                    is QuotaExceededException -> "QUOTA_EXCEEDED"
-                    is LowSpaceException -> "LOW_DISK_SPACE"
-                    is SecurityException -> "PERMISSION_DENIED"
-                    else -> "VAULT_IO_ERROR"
-                }
-                postMain {
-                    if (!disposed) {
-                        result.error(code, error.message ?: "守护目录读写失败", null)
+        val opGen = cancelGeneration.get()
+        try {
+            worker.execute {
+                try {
+                    val value = block(opGen)
+                    postMain {
+                        if (!disposed) result.success(value)
+                    }
+                } catch (error: Throwable) {
+                    val code = when (error) {
+                        is QuotaExceededException -> "QUOTA_EXCEEDED"
+                        is LowSpaceException -> "LOW_DISK_SPACE"
+                        is SecurityException -> "PERMISSION_DENIED"
+                        else -> "VAULT_IO_ERROR"
+                    }
+                    postMain {
+                        if (!disposed) {
+                            result.error(code, error.message ?: "守护目录读写失败", null)
+                        }
                     }
                 }
             }
+        } catch (_: RejectedExecutionException) {
+            result.error("DISPOSED", "服务已关闭", null)
         }
     }
 
@@ -205,27 +220,20 @@ class StorageVaultHandler(
         mainHandler.postDelayed(runnable, ABANDONED_PICK_GRACE_MS)
     }
 
-    private fun buildOpenTreeIntent(): Intent {
-        val documentsUri = resolveDocumentsInitialUri()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val baseIntent = runCatching {
+    private fun buildOpenTreeIntent(initialTreeUri: String?): Intent {
+        val baseIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
                 activity.getSystemService(StorageManager::class.java)
                     ?.primaryStorageVolume
                     ?.createOpenDocumentTreeIntent()
             }.getOrNull()
-            return (baseIntent ?: Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)).apply {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, documentsUri)
-                addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
-                )
-            }
+        } else {
+            null
         }
-        return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, documentsUri)
+        val initialUri = resolveInitialTreeUri(initialTreeUri, baseIntent)
+        return (baseIntent ?: Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialUri != null) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
             }
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -236,15 +244,31 @@ class StorageVaultHandler(
         }
     }
 
-    private fun resolveDocumentsInitialUri(): Uri {
-        val fallback = Uri.parse(
-            "content://com.android.externalstorage.documents/document/primary%3ADocuments",
-        )
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return fallback
-        return runCatching {
-            val baseIntent = activity.getSystemService(StorageManager::class.java)
-                ?.primaryStorageVolume
-                ?.createOpenDocumentTreeIntent()
+    private fun resolveInitialTreeUri(
+        previousTreeUri: String?,
+        baseIntent: Intent?,
+    ): Uri? {
+        if (!previousTreeUri.isNullOrBlank()) {
+            val prev = runCatching { Uri.parse(previousTreeUri.trim()) }.getOrNull()
+            if (prev != null && prev.scheme == "content") {
+                val prevDoc = runCatching {
+                    DocumentsContract.buildDocumentUriUsingTree(
+                        prev,
+                        DocumentsContract.getTreeDocumentId(prev),
+                    )
+                }.getOrNull()
+                if (prevDoc != null) return prevDoc
+            }
+        }
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val preferredSubPath = when {
+            extRoot != null && File(extRoot, "Documents/ReadVibe").isDirectory ->
+                "Documents/ReadVibe"
+            extRoot != null && File(extRoot, "Documents").isDirectory ->
+                "Documents"
+            else -> "Documents"
+        }
+        val rootId = runCatching {
             val rawUri = if (Build.VERSION.SDK_INT >= 33) {
                 baseIntent?.getParcelableExtra(
                     DocumentsContract.EXTRA_INITIAL_URI,
@@ -253,18 +277,23 @@ class StorageVaultHandler(
             } else {
                 @Suppress("DEPRECATION")
                 baseIntent?.getParcelableExtra<Uri>(DocumentsContract.EXTRA_INITIAL_URI)
-            } ?: return@runCatching fallback
-            val docBase = rawUri.toString().replace("/root/", "/document/")
-            val target = if (docBase.endsWith("/")) {
-                "${docBase}primary%3ADocuments"
-            } else {
-                "$docBase%3ADocuments"
             }
-            Uri.parse(target)
-        }.getOrDefault(fallback)
+            if (rawUri != null && DocumentsContract.isRootUri(activity, rawUri)) {
+                DocumentsContract.getRootId(rawUri)
+            } else {
+                null
+            }
+        }.getOrNull().orEmpty().ifBlank { "primary" }
+        return DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "$rootId:$preferredSubPath",
+        )
     }
 
-    private fun launchTreePicker(result: MethodChannel.Result) {
+    private fun launchTreePicker(
+        initialTreeUri: String?,
+        result: MethodChannel.Result,
+    ) {
         if (pendingPickResult != null || pendingAllFilesResult != null) {
             result.error("BUSY", "目录选择器已打开", null)
             return
@@ -272,14 +301,19 @@ class StorageVaultHandler(
         cancelAbandonedCheck()
         pendingPickResult = result
         pickerTookForeground = false
+        val primaryIntent = buildOpenTreeIntent(initialTreeUri)
         try {
             @Suppress("DEPRECATION")
-            activity.startActivityForResult(buildOpenTreeIntent(), REQUEST_PICK_TREE)
+            activity.startActivityForResult(primaryIntent, REQUEST_PICK_TREE)
         } catch (_: Exception) {
             try {
+                val fallbackUri = resolveInitialTreeUri(initialTreeUri, null)
                 @Suppress("DEPRECATION")
                 activity.startActivityForResult(
                     Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && fallbackUri != null) {
+                            putExtra(DocumentsContract.EXTRA_INITIAL_URI, fallbackUri)
+                        }
                         addFlags(
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -501,6 +535,7 @@ class StorageVaultHandler(
                 trimmed != ".." &&
                 !trimmed.contains('/') &&
                 !trimmed.contains('\\') &&
+                trimmed.none { it in ":*?\"<>|" } &&
                 !trimmed.equals(VAULT_ROOT_DIR, ignoreCase = true) &&
                 trimmed.none { it.code < 32 },
         ) { "文件夹名称包含不支持的字符" }
@@ -612,10 +647,10 @@ class StorageVaultHandler(
             )
         }
 
-        val rootDoc = treeRootDocUri(treeUri)
         var displayName = "守护目录"
         var valid = false
         try {
+            val rootDoc = treeRootDocUri(treeUri)
             activity.contentResolver.query(
                 rootDoc,
                 arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_FLAGS),
@@ -635,7 +670,7 @@ class StorageVaultHandler(
                         it.uri == treeUri && it.isReadPermission && it.isWritePermission
                     }
                     val canCreate = (flags and Document.FLAG_DIR_SUPPORTS_CREATE) != 0
-                    valid = persisted || canCreate
+                    valid = persisted && canCreate
                 }
             }
         } catch (_: Exception) {
@@ -810,12 +845,12 @@ class StorageVaultHandler(
         fun scanDir(prefix: String, docId: String) {
             for (child in listChildren(treeUri, docId)) {
                 if (child.isDir) {
-                    if (child.name == "books" || child.name == "fonts") {
+                    if (prefix.isEmpty() && (child.name == "books" || child.name == "fonts")) {
                         scanDir("${child.name}/", child.documentId)
                     }
                     continue
                 }
-                if (child.name.endsWith(".tmp")) {
+                if (child.name.endsWith(".tmp") || child.name.endsWith(".tmp.json")) {
                     staleTmpCount++
                     runCatching { DocumentsContract.deleteDocument(activity.contentResolver, child.uri) }
                     continue
@@ -869,13 +904,13 @@ class StorageVaultHandler(
         fun sumDir(prefix: String, docId: String) {
             for (child in listChildren(treeUri, docId)) {
                 if (child.isDir) {
-                    if (child.name == "books" || child.name == "fonts") {
+                    if (prefix.isEmpty() && (child.name == "books" || child.name == "fonts")) {
                         sumDir("${child.name}/", child.documentId)
                     }
                     continue
                 }
                 val rel = "$prefix${child.name}"
-                if (rel != excludeRelPath && !child.name.endsWith(".tmp")) {
+                if (rel != excludeRelPath && !child.name.endsWith(".tmp") && !child.name.endsWith(".tmp.json")) {
                     total += child.size
                 }
             }
@@ -900,10 +935,27 @@ class StorageVaultHandler(
         return ensureSubdir(treeUri, vaultDir.uri, subName) to fileName
     }
 
+    private fun prepareStagingFile(baseName: String): File {
+        val stagingDir = File(activity.cacheDir, STAGING_CACHE_DIR)
+        if (!stagingDir.exists()) stagingDir.mkdirs()
+        val staleBefore = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        stagingDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < staleBefore) file.delete()
+        }
+        val safeBase = baseName.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        val seq = stagingSequence.getAndIncrement()
+        return File(stagingDir, "${System.currentTimeMillis()}_${seq}_$safeBase")
+    }
+
+    private fun openWritableStream(uri: Uri) =
+        runCatching { activity.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: activity.contentResolver.openOutputStream(uri, "w")
+
     private fun streamVaultFileToCache(
         treeUri: Uri,
         relPath: String,
         maxBytes: Long,
+        opGen: Long,
     ): String? {
         val directRoot = resolveDirectRoot(treeUri)
         if (directRoot != null) {
@@ -916,17 +968,14 @@ class StorageVaultHandler(
             if (targetFile.length() > maxBytes) {
                 throw IOException("守护文件体积超出安全读取上限")
             }
-            val stagingDir = File(activity.cacheDir, STAGING_CACHE_DIR)
-            if (!stagingDir.exists()) stagingDir.mkdirs()
-            val safeBase = targetFile.name.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-            val outFile = File(stagingDir, "${System.currentTimeMillis()}_$safeBase")
+            val outFile = prepareStagingFile(targetFile.name)
             var total = 0L
             try {
                 FileInputStream(targetFile).use { source ->
                     FileOutputStream(outFile).use { dest ->
                         val buf = ByteArray(BUFFER_BYTES)
                         while (true) {
-                            if (cancelled.get() || disposed) {
+                            if (isCancelled(opGen)) {
                                 throw IOException("读取已取消")
                             }
                             val read = source.read(buf)
@@ -954,10 +1003,7 @@ class StorageVaultHandler(
         if (doc.size > maxBytes) {
             throw IOException("守护文件体积超出安全读取上限")
         }
-        val stagingDir = File(activity.cacheDir, STAGING_CACHE_DIR)
-        if (!stagingDir.exists()) stagingDir.mkdirs()
-        val safeBase = fileName.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-        val outFile = File(stagingDir, "${System.currentTimeMillis()}_$safeBase")
+        val outFile = prepareStagingFile(fileName)
         val input = activity.contentResolver.openInputStream(doc.uri)
             ?: throw IOException("无法读取守护目录中的 $relPath")
         var total = 0L
@@ -966,7 +1012,7 @@ class StorageVaultHandler(
                 FileOutputStream(outFile).use { dest ->
                     val buf = ByteArray(BUFFER_BYTES)
                     while (true) {
-                        if (cancelled.get() || disposed) {
+                        if (isCancelled(opGen)) {
                             throw IOException("读取已取消")
                         }
                         val read = source.read(buf)
@@ -992,6 +1038,7 @@ class StorageVaultHandler(
         sourcePath: String,
         relPath: String,
         maxVaultBytes: Long,
+        opGen: Long,
     ): Long {
         val sourceFile = File(sourcePath).canonicalFile
         val cacheRoot = activity.cacheDir.canonicalFile
@@ -1028,13 +1075,12 @@ class StorageVaultHandler(
             )
             val tmpFile = File(parentDir, "${targetFile.name}.tmp")
             if (tmpFile.exists()) tmpFile.delete()
-            var wroteTmp = false
             try {
                 FileOutputStream(tmpFile).use { dest ->
                     FileInputStream(sourceFile).use { src ->
                         val buf = ByteArray(BUFFER_BYTES)
                         while (true) {
-                            if (cancelled.get() || disposed) {
+                            if (isCancelled(opGen)) {
                                 throw IOException("同步已取消")
                             }
                             val read = src.read(buf)
@@ -1044,53 +1090,53 @@ class StorageVaultHandler(
                         dest.flush()
                     }
                 }
-                wroteTmp = true
-                if (targetFile.exists() && !targetFile.delete()) {
-                    throw IOException("无法替换旧的守护文件 ${targetFile.name}")
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Throwable) {
+                    Files.move(
+                        tmpFile.toPath(),
+                        targetFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
                 }
-                if (!tmpFile.renameTo(targetFile)) {
-                    FileOutputStream(targetFile).use { dest ->
-                        FileInputStream(tmpFile).use { src ->
-                            val buf = ByteArray(BUFFER_BYTES)
-                            while (true) {
-                                val read = src.read(buf)
-                                if (read < 0) break
-                                dest.write(buf, 0, read)
-                            }
-                            dest.flush()
-                        }
-                    }
-                    tmpFile.delete()
-                }
-                wroteTmp = false
                 return fileSize
             } finally {
-                if (wroteTmp || tmpFile.exists()) {
-                    tmpFile.delete()
-                }
+                if (tmpFile.exists()) tmpFile.delete()
             }
         }
 
         val (parent, fileName) = resolveTargetParent(treeUri, relPath, createIfMissing = true)!!
         val resolver = activity.contentResolver
         val tmpName = "$fileName.tmp"
-        findChild(treeUri, parent.documentId, tmpName)?.let { stale ->
-            runCatching { DocumentsContract.deleteDocument(resolver, stale.uri) }
+        for (staleName in listOf(tmpName, "$tmpName.json")) {
+            findChild(treeUri, parent.documentId, staleName)?.let { stale ->
+                runCatching { DocumentsContract.deleteDocument(resolver, stale.uri) }
+            }
         }
 
-        val mime = if (fileName.endsWith(".json")) "application/json" else "application/octet-stream"
-        val tmpUri = DocumentsContract.createDocument(resolver, parent.uri, mime, tmpName)
-            ?: throw IOException("无法在守护目录创建临时文件 $tmpName")
+        // Always use application/octet-stream for the staging .tmp document so
+        // ExternalStorageProvider never appends a duplicate .json suffix.
+        val tmpUri = DocumentsContract.createDocument(
+            resolver,
+            parent.uri,
+            "application/octet-stream",
+            tmpName,
+        ) ?: throw IOException("无法在守护目录创建临时文件 $tmpName")
 
-        var wroteTmp = false
+        var tmpStillOwned = true
         try {
-            val out = resolver.openOutputStream(tmpUri, "wt")
+            val out = openWritableStream(tmpUri)
                 ?: throw IOException("无法打开守护目录写入流")
             out.use { dest ->
                 FileInputStream(sourceFile).use { src ->
                     val buf = ByteArray(BUFFER_BYTES)
                     while (true) {
-                        if (cancelled.get() || disposed) {
+                        if (isCancelled(opGen)) {
                             throw IOException("同步已取消")
                         }
                         val read = src.read(buf)
@@ -1100,7 +1146,6 @@ class StorageVaultHandler(
                     dest.flush()
                 }
             }
-            wroteTmp = true
 
             val existing = findChild(treeUri, parent.documentId, fileName)
             if (existing != null) {
@@ -1109,32 +1154,44 @@ class StorageVaultHandler(
             val renamed = runCatching {
                 DocumentsContract.renameDocument(resolver, tmpUri, fileName)
             }.getOrNull()
-            if (renamed == null) {
-                // Provider fallback: stream directly into the named target, then clean .tmp.
-                val directUri = DocumentsContract.createDocument(resolver, parent.uri, mime, fileName)
-                    ?: throw IOException("无法保存目标文件 $fileName")
-                resolver.openOutputStream(directUri, "wt")?.use { dest ->
-                    FileInputStream(sourceFile).use { src ->
-                        val buf = ByteArray(BUFFER_BYTES)
-                        while (true) {
-                            val read = src.read(buf)
-                            if (read < 0) break
-                            dest.write(buf, 0, read)
+            if (renamed != null) {
+                tmpStillOwned = false
+            } else {
+                val targetMime = if (fileName.endsWith(".json")) {
+                    "application/json"
+                } else {
+                    "application/octet-stream"
+                }
+                val directUri = DocumentsContract.createDocument(
+                    resolver,
+                    parent.uri,
+                    targetMime,
+                    fileName,
+                ) ?: throw IOException("无法保存目标文件 $fileName")
+                try {
+                    openWritableStream(directUri)?.use { dest ->
+                        FileInputStream(sourceFile).use { src ->
+                            val buf = ByteArray(BUFFER_BYTES)
+                            while (true) {
+                                if (isCancelled(opGen)) {
+                                    throw IOException("同步已取消")
+                                }
+                                val read = src.read(buf)
+                                if (read < 0) break
+                                dest.write(buf, 0, read)
+                            }
+                            dest.flush()
                         }
-                        dest.flush()
-                    }
-                } ?: throw IOException("无法写入目标文件 $fileName")
-                runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
+                    } ?: throw IOException("无法写入目标文件 $fileName")
+                } catch (writeError: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, directUri) }
+                    throw writeError
+                }
             }
-            wroteTmp = false
             return fileSize
         } finally {
-            if (wroteTmp) {
+            if (tmpStillOwned) {
                 runCatching { DocumentsContract.deleteDocument(resolver, tmpUri) }
-            } else {
-                findChild(treeUri, parent.documentId, tmpName)?.let { leftover ->
-                    runCatching { DocumentsContract.deleteDocument(resolver, leftover.uri) }
-                }
             }
         }
     }
@@ -1194,13 +1251,16 @@ class StorageVaultHandler(
             return count
         }
         deletedCount = countFiles(vaultDir.documentId)
-        DocumentsContract.deleteDocument(activity.contentResolver, vaultDir.uri)
+        val deleted = DocumentsContract.deleteDocument(activity.contentResolver, vaultDir.uri)
+        if (!deleted) {
+            throw IOException("无法清空守护目录，请检查目录写入权限")
+        }
         return mapOf("deletedCount" to deletedCount, "freedBytes" to freed)
     }
 
     fun dispose() {
         disposed = true
-        cancelled.set(true)
+        cancelGeneration.incrementAndGet()
         cancelAbandonedCheck()
         channel.setMethodCallHandler(null)
         mainHandler.removeCallbacksAndMessages(null)

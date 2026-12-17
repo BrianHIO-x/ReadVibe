@@ -22,12 +22,14 @@ class SimulationLayoutSignature {
   final String? importedFontPath;
   final FontWeight fontWeight;
   final ReaderParagraphSpacing paragraphSpacing;
+  final double? maxImageHeight;
   final Locale? locale;
 
   SimulationLayoutSignature({
     required this.contentWidth,
     required ReaderSettings settings,
     ReaderReadingMode? mode,
+    this.maxImageHeight,
     this.locale,
   }) : mode = mode ?? settings.readingMode,
        fontSize = settings.fontSize,
@@ -48,6 +50,7 @@ class SimulationLayoutSignature {
         importedFontPath == other.importedFontPath &&
         fontWeight == other.fontWeight &&
         paragraphSpacing == other.paragraphSpacing &&
+        maxImageHeight == other.maxImageHeight &&
         locale == other.locale;
   }
 }
@@ -170,9 +173,17 @@ mixin _PageGridRealignMixin on ScrollPositionWithSingleContext {
   bool get pageGridRealignEnabled;
 
   bool _pageGridRealignScheduled = false;
+  bool _pageGridDisposed = false;
+
+  @override
+  void dispose() {
+    _pageGridDisposed = true;
+    super.dispose();
+  }
 
   void _schedulePageGridRealign() {
-    if (!pageGridRealignEnabled ||
+    if (_pageGridDisposed ||
+        !pageGridRealignEnabled ||
         _pageGridRealignScheduled ||
         !hasPixels ||
         !hasContentDimensions) {
@@ -183,7 +194,7 @@ mixin _PageGridRealignMixin on ScrollPositionWithSingleContext {
     _pageGridRealignScheduled = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _pageGridRealignScheduled = false;
-      if (!hasPixels || !hasContentDimensions) return;
+      if (_pageGridDisposed || !hasPixels || !hasContentDimensions) return;
       final target = _nearestPageGridOffset();
       if (target == null || (pixels - target).abs() <= 0.5) return;
       jumpTo(target);
@@ -856,7 +867,9 @@ class PageCurlPainter extends CustomPainter {
         }
       } else {
         final sum = before + after;
-        final normal = sum / sum.distance;
+        final sumDistance = sum.distance;
+        if (sumDistance < 1e-6) return;
+        final normal = sum / sumDistance;
         final cos = normal.dx * before.dx + normal.dy * before.dy;
         spine.add((at: at, normal: normal, miter: 1 / math.max(cos, 0.5)));
       }

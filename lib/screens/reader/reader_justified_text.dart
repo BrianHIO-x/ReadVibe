@@ -14,9 +14,9 @@ import 'package:flutter/material.dart';
 /// characters. Line breaks stay exactly where they were, and with them the
 /// pagination and every position measured on the plain text.
 ///
-/// A full-width closing mark at the end of a line, a comma or a closing quote
-/// among them, keeps only the left half of its square there. Its ink sits in
-/// that half, and the empty half would read as a ragged right edge.
+/// Full-width closing marks at the end of a line or adjacent to another
+/// punctuation mark (such as `。”` or `！）`) compress their empty half-em so
+/// margins stay optically crisp without tearing apart opening/closing pairs.
 class ReaderJustifiedText extends StatefulWidget {
   const ReaderJustifiedText(
     this.text, {
@@ -75,6 +75,13 @@ class _ReaderJustifiedTextState extends State<ReaderJustifiedText> {
     });
   }
 
+  static int _quickTextLength(InlineSpan span) {
+    if (span is TextSpan && span.children == null) {
+      return span.text?.length ?? 0;
+    }
+    return span.toPlainText(includeSemanticsLabels: false).length;
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -95,8 +102,7 @@ class _ReaderJustifiedTextState extends State<ReaderJustifiedText> {
               widget.nearby &&
               position != null &&
               position.isScrollingNotifier.value &&
-              widget.text.toPlainText(includeSemanticsLabels: false).length >
-                  _deferredLength;
+              _quickTextLength(widget.text) > _deferredLength;
           text =
               justifyReaderText(
                 widget.text,
@@ -138,10 +144,19 @@ bool _sameLayout(TextStyle a, TextStyle b) =>
     a.fontWeight == b.fontWeight &&
     a.fontStyle == b.fontStyle;
 
-/// Recently justified texts. Pages are rebuilt far more often than their text
-/// or width changes, and a page turn builds the same paragraphs again.
-final _justified = <Object, InlineSpan?>{};
+/// Recently computed spacing change lists.
+///
+/// Storing pure value-type [_Change] lists keyed by plain text and style
+/// signatures (instead of [InlineSpan] trees) ensures this cache never pins
+/// [GestureRecognizer] closures or disposed reader state across books.
+final _justifiedChanges = <Object, List<_Change>?>{};
 const _justifiedCapacity = 256;
+
+/// Clears cached justification measurements when leaving a book.
+void clearJustifiedTextCache() {
+  _justifiedChanges.clear();
+  _savings.clear();
+}
 
 /// Text this long is drawn as it is while its list scrolls, and justified
 /// once the list comes to rest. Scroll mode sets a whole chapter as one
@@ -150,27 +165,24 @@ const _justifiedCapacity = 256;
 const _deferredLength = 2000;
 
 /// Text longer than this is drawn as it is.
-///
-/// Justification lays the text out again for every pass, walks every line and
-/// rebuilds a span for every character cluster, so its cost grows faster than
-/// the text. A unit this long is not a paragraph a reader can see whole: it is
-/// a Word document pasted without paragraph marks, a table joined into one
-/// block, or a plain chapter that scroll mode set as one text. Leaving those
-/// unjustified keeps the same line breaks and positions while bounding the
-/// frame that draws them; every ordinary novel paragraph stays inside the
-/// feature.
 const _maximumJustifiedCharacters = 20000;
 
 /// Half-width savings already measured, by mark and style.
 final _savings = <(String, TextStyle, TextScaler, Locale?), double>{};
 
 /// Full-width marks drawn in the left half of their square, which may close a
-/// line at half width.
-const _closingMarks = '，。、；：）】」』》〉〕”’．';
+/// line or compress against adjacent punctuation at half width.
+const _closingMarks = '，。、；：！？）】」』》〉〕”’．';
 
 /// Full-width marks drawn in the right half of their square, which may open a
 /// line at half width.
 const _openingMarks = '（【「『《〈〔“‘';
+
+/// Characters that must never have justification space inserted AFTER them.
+const _noGapAfter = '（【「『《〈〔“‘([{';
+
+/// Characters that must never have justification space inserted BEFORE them.
+const _noGapBefore = '，。、；：！？）】」』》〉〕”’．,.!?;:)]}…—';
 
 const _halfWidth = FontFeature.enable('halt');
 
@@ -196,8 +208,31 @@ InlineSpan? justifyReaderText(
   Locale? locale,
   bool cachedOnly = false,
 }) {
+  final leaves = _collectLeaves(text, style);
+  if (leaves == null || leaves.isEmpty) return null;
+
+  final String plain;
+  final int leafSignature;
+  if (leaves.length == 1) {
+    plain = leaves.first.span.text!;
+    leafSignature = leaves.first.style.hashCode;
+  } else {
+    final buffer = StringBuffer();
+    var hash = 17;
+    for (final leaf in leaves) {
+      final t = leaf.span.text!;
+      buffer.write(t);
+      hash = Object.hash(hash, t.length, leaf.style);
+    }
+    plain = buffer.toString();
+    leafSignature = hash;
+  }
+
+  if (plain.length > _maximumJustifiedCharacters) return null;
+
   final key = (
-    text,
+    plain,
+    leafSignature,
     width,
     style,
     strutStyle,
@@ -206,14 +241,14 @@ InlineSpan? justifyReaderText(
     textHeightBehavior,
     locale,
   );
-  if (_justified.containsKey(key)) {
-    final cached = _justified.remove(key);
-    _justified[key] = cached;
-    return cached;
+  if (_justifiedChanges.containsKey(key)) {
+    final cached = _justifiedChanges.remove(key);
+    _justifiedChanges[key] = cached;
+    if (cached == null || cached.isEmpty) return null;
+    return TextSpan(children: _restyled(leaves, cached));
   }
   if (cachedOnly) return null;
-  final plain = text.toPlainText(includeSemanticsLabels: false);
-  if (plain.length > _maximumJustifiedCharacters) return null;
+
   final layout = _Layout(
     style: style,
     strutStyle: strutStyle,
@@ -223,12 +258,13 @@ InlineSpan? justifyReaderText(
     locale: locale,
     width: width,
   );
-  final result = layout.justify(text, plain);
-  _justified[key] = result;
-  if (_justified.length > _justifiedCapacity) {
-    _justified.remove(_justified.keys.first);
+  final changes = layout.computeChanges(text, plain, leaves);
+  _justifiedChanges[key] = changes;
+  if (_justifiedChanges.length > _justifiedCapacity) {
+    _justifiedChanges.remove(_justifiedChanges.keys.first);
   }
-  return result;
+  if (changes == null || changes.isEmpty) return null;
+  return TextSpan(children: _restyled(leaves, changes));
 }
 
 /// One run of text below the root, with the styles of every span above it.
@@ -253,6 +289,35 @@ typedef _Change = ({
 /// One line as laid out: where its text starts and where its visible text
 /// ends, and the right edge of that text.
 typedef _Line = ({int start, int end, double right, bool hardBreak});
+
+/// Every text run of [text] in order, or null when it holds anything but
+/// text, whose width spacing cannot change.
+List<_Leaf>? _collectLeaves(InlineSpan text, TextStyle rootStyle) {
+  final leaves = <_Leaf>[];
+  var offset = 0;
+  bool collect(InlineSpan span, TextStyle? above, TextStyle resolved) {
+    if (span is! TextSpan) return false;
+    final own = span.style;
+    final chain = own == null ? above : (above?.merge(own) ?? own);
+    final effective = own == null ? resolved : resolved.merge(own);
+    final content = span.text;
+    if (content != null && content.isNotEmpty) {
+      leaves.add((
+        start: offset,
+        span: span,
+        style: chain,
+        resolved: effective,
+      ));
+      offset += content.length;
+    }
+    for (final child in span.children ?? const <InlineSpan>[]) {
+      if (!collect(child, chain, effective)) return false;
+    }
+    return true;
+  }
+
+  return collect(text, null, rootStyle) ? leaves : null;
+}
 
 class _Layout {
   _Layout({
@@ -283,16 +348,19 @@ class _Layout {
     locale: locale,
   )..layout(maxWidth: width);
 
-  InlineSpan? justify(InlineSpan text, String plain) {
-    final leaves = _leaves(text);
-    if (leaves == null || leaves.isEmpty) return null;
+  List<_Change>? computeChanges(
+    InlineSpan text,
+    String plain,
+    List<_Leaf> leaves,
+  ) {
     final painter = _layOut(text);
     try {
       final lines = _lines(painter, plain);
       // How much wider each line's gaps are set than first worked out. A
-      // line without a scale is left as it was.
+      // line with a null entry falls back to its original spacing while
+      // sibling lines keep their justification.
       final scales = <int, double?>{};
-      for (var pass = 0; pass < 3; pass++) {
+      for (var pass = 0; pass < 4; pass++) {
         final (changes, spread) = _changes(
           painter,
           plain,
@@ -305,64 +373,44 @@ class _Layout {
         final check = _layOut(justified);
         final metrics = check.computeLineMetrics();
         check.dispose();
-        // A line whose breaks moved would repaginate the text, so then it
-        // stays as given.
+        // Keep exact line counts so pagination and anchor offsets never drift.
         if (metrics.length != lines.length) return null;
         var settled = true;
         for (var i = 0; i < lines.length; i++) {
           final right = metrics[i].left + metrics[i].width;
-          if (metrics[i].hardBreak != lines[i].hardBreak || right > width) {
-            return null;
-          }
           final gaps = spread[i];
+          if (metrics[i].hardBreak != lines[i].hardBreak || right > width) {
+            if (gaps == null && !scales.containsKey(i)) {
+              return null;
+            }
+            scales[i] = null;
+            settled = false;
+            continue;
+          }
           final target = gaps == null ? lines[i].right : width - _edgeSlack;
           final miss = target - right;
           if (miss.abs() <= 0.5) continue;
-          if (gaps == null) return null;
+          if (gaps == null) {
+            // An unspread line shifted unexpectedly (e.g., adjacent mark
+            // compression); skip this line rather than dropping the paragraph.
+            scales[i] = null;
+            settled = false;
+            continue;
+          }
           // A ligature takes its spacing from its first character, so a gap
-          // given to a later one, after a doubled dash in some fonts, stays
-          // closed. The line's other gaps share its part on the next pass,
-          // and a line that still misses is left as it was.
-          scales[i] = pass == 0 && gaps > miss
+          // given to a later one stays closed. The line's other gaps share its
+          // part on the next pass, and a line that still misses falls back.
+          scales[i] = pass < 2 && gaps > miss && (gaps - miss) > 0.25
               ? (scales[i] ?? 1) * gaps / (gaps - miss)
               : null;
           settled = false;
         }
-        if (settled) return justified;
+        if (settled) return changes;
       }
       return null;
     } finally {
       painter.dispose();
     }
-  }
-
-  /// Every text run of [text] in order, or null when it holds anything but
-  /// text, whose width spacing cannot change.
-  List<_Leaf>? _leaves(InlineSpan text) {
-    final leaves = <_Leaf>[];
-    var offset = 0;
-    bool collect(InlineSpan span, TextStyle? above, TextStyle resolved) {
-      if (span is! TextSpan) return false;
-      final own = span.style;
-      final chain = own == null ? above : (above?.merge(own) ?? own);
-      final effective = own == null ? resolved : resolved.merge(own);
-      final content = span.text;
-      if (content != null && content.isNotEmpty) {
-        leaves.add((
-          start: offset,
-          span: span,
-          style: chain,
-          resolved: effective,
-        ));
-        offset += content.length;
-      }
-      for (final child in span.children ?? const <InlineSpan>[]) {
-        if (!collect(child, chain, effective)) return false;
-      }
-      return true;
-    }
-
-    return collect(text, null, style) ? leaves : null;
   }
 
   /// The lines of [painter]. A line's right edge is where its last visible
@@ -458,8 +506,8 @@ class _Layout {
       // the first character's spacing in. So the line's first character
       // keeps its spacing to hold the left edge, unless an indent comes
       // first, and the last keeps its own to stay clear of the right edge.
-      // The spare width goes after the characters between, except inside a
-      // Latin word or a number, whose letters stay together.
+      // Opening marks never get extra space after them; closing marks and
+      // doubled dashes/ellipses never get extra space before them.
       final slots = <bool>[
         for (var k = 0; k < n - 1; k++)
           (k > 0 || indented) && _separable(clusters[k], clusters[k + 1]),
@@ -471,9 +519,35 @@ class _Layout {
           ? _halfWidthSaving(clusters.first, _leafAt(leaves, start).resolved)
           : 0.0;
 
-      // A closing mark sets half its square, keeping the half its ink is in.
-      // Its own letter spacing goes negative for that, which leaves the mark
-      // where it was drawn and pulls in the end of its advance.
+      // Compress consecutive closing/adjacent full-width marks inside the line
+      // (such as `。”`, `！）`, `》，`) so punctuation sits optically tight.
+      final innerCloseSpacings = List<double?>.filled(n, null);
+      var innerPunctSaving = 0.0;
+      for (var k = 0; k < n - 1; k++) {
+        if (!_closingMarks.contains(clusters[k])) continue;
+        final nextCluster = clusters[k + 1];
+        if (!_closingMarks.contains(nextCluster) &&
+            !_openingMarks.contains(nextCluster)) {
+          continue;
+        }
+        final resolved = _leafAt(leaves, offsets[k]).resolved;
+        final baseSpacing = resolved.letterSpacing ?? 0;
+        final advance =
+            _caretX(painter, offsets[k + 1]) - _caretX(painter, offsets[k]);
+        final glyph = advance - baseSpacing;
+        if (glyph > em * 0.8) {
+          final squeeze = glyph * 0.42;
+          innerCloseSpacings[k] = baseSpacing - squeeze;
+          innerPunctSaving += squeeze;
+          slots[k] = false;
+        }
+      }
+
+      final activeSlotCount = slots.where((slot) => slot).length;
+      if (activeSlotCount == 0) continue;
+
+      // A closing mark at the end of a line sets half its square, keeping the
+      // half its ink is in so the right edge stays optically flush.
       double? closeSpacing;
       var closeSaving = 0.0;
       if (_closingMarks.contains(clusters.last)) {
@@ -486,18 +560,26 @@ class _Layout {
       }
 
       final extra =
-          (width - _edgeSlack - line.right + openSaving + closeSaving) /
-          slotCount *
+          (width -
+              _edgeSlack -
+              line.right +
+              openSaving +
+              innerPunctSaving +
+              closeSaving) /
+          activeSlotCount *
           scale;
       if (extra < -_edgeSlack || extra > em * _maxSpread) continue;
-      spread[i] = extra * slotCount;
+      spread[i] = extra * activeSlotCount;
       for (var k = 0; k < n; k++) {
         final end = k + 1 < n ? offsets[k + 1] : line.end;
+        final explicitSpacing = k == n - 1
+            ? closeSpacing
+            : innerCloseSpacings[k];
         add(
           offsets[k],
           end,
-          k < n - 1 && slots[k] ? extra : null,
-          k == n - 1 ? closeSpacing : null,
+          explicitSpacing == null && k < n - 1 && slots[k] ? extra : null,
+          explicitSpacing,
           k == 0 && openSaving > 0,
         );
       }
@@ -541,12 +623,17 @@ bool _isSpace(int unit) =>
     unit == 0x20 || unit == 0x3000 || unit == 0x09 || unit == 0xA0;
 
 /// Whether spare width may go between [before] and [after]: beside a
-/// character set on the CJK square or after a space, and never inside a run
-/// of anything else, a Latin word, a number or a doubled dash or ellipsis
-/// among them. A Latin word takes its share after the space that follows it,
-/// so its letters keep their ligatures.
-bool _separable(String before, String after) =>
-    _isSquare(before) || _isSquare(after) || _isSpace(before.codeUnitAt(0));
+/// character set on the CJK square or after a space, never after an opening
+/// mark, never before a closing mark or doubled dash/ellipsis, and never
+/// inside a Latin word or number.
+bool _separable(String before, String after) {
+  if (_noGapAfter.contains(before) || _noGapBefore.contains(after)) {
+    return false;
+  }
+  return _isSquare(before) ||
+      _isSquare(after) ||
+      _isSpace(before.codeUnitAt(0));
+}
 
 /// Ideographs, kana, hangul and full-width forms.
 bool _isSquare(String cluster) {

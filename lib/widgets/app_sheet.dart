@@ -93,6 +93,75 @@ class AppSheetDragHandle extends StatelessWidget {
   }
 }
 
+/// Zero-`saveLayer` top/bottom scroll edge fade matching [color] (`headerBg`).
+///
+/// Replaces harsh flat clipping beneath sheet handles, headers, and bottom
+/// safe areas without using expensive `ShaderMask` or `BackdropFilter`.
+class AppScrollEdgeFade extends StatelessWidget {
+  const AppScrollEdgeFade({
+    super.key,
+    required this.color,
+    required this.child,
+    this.fadeTop = true,
+    this.fadeBottom = false,
+    this.topHeight = 20.0,
+    this.bottomHeight = 18.0,
+  });
+
+  final Color color;
+  final Widget child;
+  final bool fadeTop;
+  final bool fadeBottom;
+  final double topHeight;
+  final double bottomHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!fadeTop && !fadeBottom) return child;
+    return Stack(
+      children: [
+        child,
+        if (fadeTop)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: topHeight,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [color, color.withValues(alpha: 0.0)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (fadeBottom)
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: bottomHeight,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [color, color.withValues(alpha: 0.0)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// Edge-to-edge bottom sheet surface extending seamlessly down to the screen
 /// bottom underneath the gesture bar, with 28 dp upper corners, subtle top
 /// hairline rim, soft elevation shadow, and smooth [AnimatedSize] height morph.
@@ -114,7 +183,7 @@ class AppSheetSurface extends StatelessWidget {
     final reduced = MediaQuery.disableAnimationsOf(context);
     const radius = BorderRadius.vertical(top: Radius.circular(AppRadius.sheet));
     final rimColor = dark
-        ? Colors.white.withValues(alpha: 0.10)
+        ? Colors.white.withValues(alpha: 0.11)
         : colors.border.withValues(alpha: 0.85);
 
     Widget content = child;
@@ -144,28 +213,57 @@ class AppSheetSurface extends StatelessWidget {
         ),
         child: ClipRRect(
           borderRadius: radius,
-          child: Material(
-            color: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            child: AnimatedContainer(
-              duration: reduced ? Duration.zero : AppMotion.normal,
-              curve: AppMotion.controlCurve,
-              decoration: BoxDecoration(
-                color: colors.headerBg,
-                borderRadius: radius,
-                border: Border(
-                  top: BorderSide(color: rimColor, width: 0.9),
-                  left: BorderSide(color: rimColor, width: 0.6),
-                  right: BorderSide(color: rimColor, width: 0.6),
-                ),
+          child: AnimatedContainer(
+            duration: reduced ? Duration.zero : AppMotion.normal,
+            curve: AppMotion.controlCurve,
+            color: colors.headerBg,
+            child: CustomPaint(
+              foregroundPainter: _SheetTopRimPainter(
+                color: rimColor,
+                radius: AppRadius.sheet,
               ),
-              child: content,
+              child: Material(
+                type: MaterialType.transparency,
+                surfaceTintColor: Colors.transparent,
+                child: content,
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class _SheetTopRimPainter extends CustomPainter {
+  const _SheetTopRimPainter({required this.color, required this.radius});
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final r = radius.clamp(0.0, size.width / 2);
+    final path = Path()
+      ..moveTo(0.4, size.height)
+      ..lineTo(0.4, r)
+      ..quadraticBezierTo(0.4, 0.4, r, 0.4)
+      ..lineTo(size.width - r, 0.4)
+      ..quadraticBezierTo(size.width - 0.4, 0.4, size.width - 0.4, r)
+      ..lineTo(size.width - 0.4, size.height);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.85,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SheetTopRimPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }
 
 class AppSheetHeader extends StatelessWidget {
@@ -212,6 +310,8 @@ class AppSheetHeader extends StatelessWidget {
                   children: [
                     Text(
                       title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w700,
                         letterSpacing: -0.2,
@@ -219,7 +319,12 @@ class AppSheetHeader extends StatelessWidget {
                     ),
                     if (subtitle != null) ...[
                       const SizedBox(height: 3),
-                      Text(subtitle!, style: theme.textTheme.bodySmall),
+                      Text(
+                        subtitle!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ],
                   ],
                 ),
@@ -280,46 +385,61 @@ class AppActionSheet extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => AppSheetSurface(
-    colors: colors,
-    child: SafeArea(
-      top: false,
-      bottom: false,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.only(
-          bottom: 16 + MediaQuery.paddingOf(context).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AppSheetHeader(title: title, subtitle: subtitle),
-            Divider(
-              height: 1,
-              color: colors.border.withValues(alpha: 0.7),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < children.length; i++)
-                    StaggeredEntrance(
-                      index: i,
-                      stepDelay: const Duration(milliseconds: 16),
-                      slideY: 8.0,
-                      child: PressableScale(
-                        pressedScale: 0.982,
-                        child: children[i],
-                      ),
-                    ),
-                ],
+  Widget build(BuildContext context) {
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.82;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: AppSheetSurface(
+        colors: colors,
+        child: SafeArea(
+          top: false,
+          bottom: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppSheetHeader(title: title, subtitle: subtitle),
+              Divider(
+                height: 1,
+                color: colors.border.withValues(alpha: 0.7),
               ),
-            ),
-          ],
+              Flexible(
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  topHeight: 14,
+                  bottomHeight: 14,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      10,
+                      8,
+                      10,
+                      16 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < children.length; i++)
+                          StaggeredEntrance(
+                            index: i,
+                            stepDelay: const Duration(milliseconds: 16),
+                            slideY: 8.0,
+                            child: PressableScale(
+                              pressedScale: 0.982,
+                              child: children[i],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

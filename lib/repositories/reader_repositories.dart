@@ -252,5 +252,7 @@ abstract interface class PdfReaderRepository {
 
   Future<void> savePdfDisplayTheme(String bookId, PdfDisplayTheme theme);
 
+  Future<ReaderSettings> getSettings();
+
   Future<void> deleteBook(String bookId);
 }

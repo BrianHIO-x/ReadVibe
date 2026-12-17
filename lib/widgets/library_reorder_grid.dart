@@ -258,13 +258,13 @@ class LibraryReorderGrid extends StatelessWidget {
     required double height,
   }) {
     return IgnorePointer(
-      child: Material(
-        color: Colors.transparent,
-        elevation: 18,
-        shadowColor: Colors.black.withValues(alpha: 0.34),
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Transform.scale(
-          scale: 1.055,
+      child: Transform.scale(
+        scale: 1.055,
+        child: Material(
+          color: Colors.transparent,
+          elevation: 18,
+          shadowColor: Colors.black.withValues(alpha: 0.34),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: colors.headerBg.withValues(alpha: 0.98),

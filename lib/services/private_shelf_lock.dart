@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -193,7 +194,21 @@ class PrivateShelfLock {
     await _clearFailures(prefs);
   }
 
-  Future<PinCheck> verifyPin(String pin) async {
+  static Future<void> _verifyQueue = Future<void>.value();
+
+  Future<PinCheck> verifyPin(String pin) {
+    final completer = Completer<PinCheck>();
+    _verifyQueue = _verifyQueue.catchError((Object _) {}).then((_) async {
+      try {
+        completer.complete(await _verifyPinSerialized(pin));
+      } on Object catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<PinCheck> _verifyPinSerialized(String pin) async {
     final prefs = await SharedPreferences.getInstance();
     final lockedUntil = await _lockedUntil(prefs);
     if (lockedUntil != null) return PinCheck.locked(lockedUntil);

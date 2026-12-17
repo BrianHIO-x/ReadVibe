@@ -26,7 +26,12 @@ class ReleaseNotesView extends StatelessWidget {
   Widget build(BuildContext context) {
     if (blocks.isEmpty) return const SizedBox.shrink();
     final dark = AppOverlayTheme.isDark(colors);
-    final palette = _ReleaseNotesPalette.fromColors(colors, dark: dark);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(0.85, 2.0);
+    final palette = _ReleaseNotesPalette.fromColors(
+      colors,
+      dark: dark,
+      textScale: textScale,
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -134,10 +139,10 @@ class ReleaseNotesView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(top: 3.0),
+            padding: EdgeInsets.only(top: 3.0 * palette.textScale),
             child: Container(
               width: 3,
-              height: 13,
+              height: 13 * palette.textScale,
               decoration: BoxDecoration(
                 color: palette.colors.accent,
                 borderRadius: BorderRadius.circular(2),
@@ -164,7 +169,7 @@ class ReleaseNotesView extends StatelessWidget {
       leading = SizedBox(
         width: 18,
         child: Padding(
-          padding: const EdgeInsets.only(top: 3.0),
+          padding: EdgeInsets.only(top: 3.0 * palette.textScale),
           child: Icon(
             checked
                 ? Icons.check_box_rounded
@@ -194,7 +199,7 @@ class ReleaseNotesView extends StatelessWidget {
       leading = SizedBox(
         width: 16,
         child: Padding(
-          padding: const EdgeInsets.only(top: 7.5, left: 3),
+          padding: EdgeInsets.only(top: 7.5 * palette.textScale, left: 3),
           child: Align(
             alignment: Alignment.topLeft,
             child: Container(
@@ -488,11 +493,13 @@ class _ReleaseNotesPalette {
     required this.quoteBg,
     required this.bodyStyle,
     required this.compactBodyStyle,
+    required this.textScale,
   });
 
   factory _ReleaseNotesPalette.fromColors(
     ReaderThemeColors colors, {
     required bool dark,
+    required double textScale,
   }) {
     final bodyColor = colors.text.withValues(alpha: dark ? 0.88 : 0.86);
     return _ReleaseNotesPalette(
@@ -519,6 +526,7 @@ class _ReleaseNotesPalette {
         height: 1.5,
         color: bodyColor,
       ),
+      textScale: textScale,
     );
   }
 
@@ -528,4 +536,5 @@ class _ReleaseNotesPalette {
   final Color quoteBg;
   final TextStyle bodyStyle;
   final TextStyle compactBodyStyle;
+  final double textScale;
 }

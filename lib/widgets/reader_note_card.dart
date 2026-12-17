@@ -70,61 +70,84 @@ class ReaderNoteCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: swatch.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(AppRadius.pill),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Icon(note.category.icon, size: 12, color: swatch),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    note.category.label,
-                                    style: TextStyle(
-                                      color: swatch,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: swatch.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadius.pill,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          note.category.icon,
+                                          size: 12,
+                                          color: swatch,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          note.category.label,
+                                          style: TextStyle(
+                                            color: swatch,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
+                                  if (!note.isPdf)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colors.headerBg,
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.sm,
+                                        ),
+                                        border: Border.all(
+                                          color: colors.border,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        note.style.label,
+                                        style: TextStyle(
+                                          color: colors.secondary,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
-                            if (!note.isPdf) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
+                            const SizedBox(width: 8),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                _formatDate(note.updatedAt),
+                                style: TextStyle(
+                                  color: colors.secondary,
+                                  fontSize: 11,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
                                 ),
-                                decoration: BoxDecoration(
-                                  color: colors.headerBg,
-                                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                                  border: Border.all(color: colors.border),
-                                ),
-                                child: Text(
-                                  note.style.label,
-                                  style: TextStyle(
-                                    color: colors.secondary,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ],
-                            const Spacer(),
-                            Text(
-                              _formatDate(note.updatedAt),
-                              style: TextStyle(
-                                color: colors.secondary,
-                                fontSize: 11,
-                                fontFeatures: const [FontFeature.tabularFigures()],
                               ),
                             ),
                           ],

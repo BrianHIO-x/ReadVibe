@@ -52,9 +52,13 @@ String _chapterCssText(
 
 String _rewriteCssUrls(String css, String cssPath) {
   return css.replaceAllMapped(
-    RegExp(r'''url\(\s*(["']?)([^"')]+)\1\s*\)''', caseSensitive: false),
+    RegExp(
+      r'''url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']+))\s*\)''',
+      caseSensitive: false,
+    ),
     (match) {
-      final raw = match.group(2)?.trim() ?? '';
+      final raw =
+          (match.group(1) ?? match.group(2) ?? match.group(3) ?? '').trim();
       if (raw.isEmpty ||
           raw.startsWith('data:') ||
           raw.startsWith('http:') ||
@@ -714,14 +718,22 @@ const _nonContentElements = <String>{
   'template',
 };
 
+final _descendantBlockCache = Expando<bool>('epub-has-descendant-block');
+
 bool _hasDescendantBlock(Element element) {
+  final cached = _descendantBlockCache[element];
+  if (cached != null) return cached;
+  var result = false;
   for (final child in element.children) {
     final tag = child.localName;
     if (_nonContentElements.contains(tag)) continue;
-    if (_blockElements.contains(tag)) return true;
-    if (_hasDescendantBlock(child)) return true;
+    if (_blockElements.contains(tag) || _hasDescendantBlock(child)) {
+      result = true;
+      break;
+    }
   }
-  return false;
+  _descendantBlockCache[element] = result;
+  return result;
 }
 
 const _mediaElements = <String>{

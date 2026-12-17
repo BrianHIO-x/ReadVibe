@@ -46,7 +46,9 @@ class AppUpdateHandler(private val activity: Activity, messenger: BinaryMessenge
     }
 
     private fun handleInstallApk(path: String, version: String, result: MethodChannel.Result) {
-        if (busy) {
+        if (disposed) {
+            result.error("UPDATE_ABORTED", "更新服务已关闭", null)
+        } else if (busy) {
             result.error("UPDATE_BUSY", "正在检查安装包，请稍候", null)
         } else {
             busy = true
@@ -56,10 +58,18 @@ class AppUpdateHandler(private val activity: Activity, messenger: BinaryMessenge
                     busy = false
                     try {
                         if (!activity.packageManager.canRequestPackageInstalls()) {
-                            activity.startActivity(Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${activity.packageName}"),
-                            ))
+                            try {
+                                activity.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:${activity.packageName}"),
+                                    ),
+                                )
+                            } catch (_: Exception) {
+                                activity.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                                )
+                            }
                             result.success("permissionRequired")
                         } else {
                             val uri = FileProvider.getUriForFile(
@@ -93,8 +103,22 @@ class AppUpdateHandler(private val activity: Activity, messenger: BinaryMessenge
         }
         val manager = activity.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val installed = manager.getPackageInfo(activity.packageName, flags)
-        val archive = manager.getPackageArchiveInfo(file.path, flags) ?: error("文件不是有效的 Android 安装包")
+        val installed = if (Build.VERSION.SDK_INT >= 33) {
+            manager.getPackageInfo(
+                activity.packageName,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            manager.getPackageInfo(activity.packageName, flags)
+        }
+        val archive = (if (Build.VERSION.SDK_INT >= 33) {
+            manager.getPackageArchiveInfo(
+                file.path,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            manager.getPackageArchiveInfo(file.path, flags)
+        }) ?: error("文件不是有效的 Android 安装包")
         require(archive.packageName == activity.packageName && archive.versionName == version) {
             "安装包包名或版本与更新信息不符"
         }

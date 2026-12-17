@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
 import '../models/book.dart';
+import 'archive_safety.dart';
 import 'book_id.dart';
 import 'epub_markup_decoder.dart';
 import '../repositories/app_data_directory_provider.dart';
@@ -157,6 +158,9 @@ Book _parseEpubSync(
       throw const FormatException('EPUB 文件包含过多条目，无法安全解析');
     }
 
+    final extractionBudget = ArchiveExtractionBudget(
+      maxTotalBytes: limits.maxExpandedBytes,
+    );
     var expandedBytes = 0;
     final archiveFiles = <String, ArchiveFile>{};
     for (final file in archive.files) {
@@ -166,7 +170,10 @@ Book _parseEpubSync(
       }
       archiveFiles.putIfAbsent(_normalizeArchivePath(file.name), () => file);
     }
-    final archiveLookup = _ArchiveLookup(archiveFiles);
+    final archiveLookup = _ArchiveLookup(
+      archiveFiles,
+      budget: extractionBudget,
+    );
     final encryptionInfo = _epubEncryptionInfo(archiveLookup);
     final encryptedPaths = encryptionInfo.drmEncryptedPaths;
 

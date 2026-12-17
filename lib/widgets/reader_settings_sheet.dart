@@ -50,16 +50,20 @@ class ReaderSettingsSheet extends StatelessWidget {
                 ),
               ),
               Flexible(
-                child: Stack(
-                  children: [
-                    SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(
-                        AppSpacing.lg,
-                        4,
-                        AppSpacing.lg,
-                        AppSpacing.xl + bottomInset,
-                      ),
-                      child: Column(
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  topHeight: 24,
+                  bottomHeight: 18,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      12,
+                      AppSpacing.lg,
+                      AppSpacing.xl + bottomInset,
+                    ),
+                    child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -221,28 +225,7 @@ class ReaderSettingsSheet extends StatelessWidget {
               ],
             ),
           ),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 16,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          colors.headerBg,
-                          colors.headerBg.withValues(alpha: 0.0),
-                        ],
-                      ),
-                    ),
-                  ),
                 ),
-              ),
-            ],
-          ),
               ),
             ],
           ),

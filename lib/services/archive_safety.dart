@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:archive/archive_io.dart';
 
 const kMaxManifestBytes = 32 * 1024 * 1024;
@@ -66,4 +68,148 @@ class ArchiveExtractionBudget {
       throw const FormatException('压缩包解压总大小超出安全上限');
     }
   }
+}
+
+/// Streams a single ZIP entry to disk while enforcing both per-entry and
+/// cumulative decompressed byte limits in real time during inflation.
+class BoundedArchiveFileOutput extends OutputStream {
+  BoundedArchiveFileOutput(
+    String path, {
+    required this.budget,
+    this.maxEntryBytes = kMaxSingleArchiveEntryBytes,
+  }) : _output = OutputFileStream(path),
+       super(byteOrder: ByteOrder.littleEndian);
+
+  final OutputFileStream _output;
+  final ArchiveExtractionBudget budget;
+  final int maxEntryBytes;
+  int _entryWritten = 0;
+
+  void _reserve(int count) {
+    if (count < 0) return;
+    _entryWritten += count;
+    if (_entryWritten > maxEntryBytes) {
+      throw const FormatException('压缩包单文件解压体积超出安全上限');
+    }
+    budget.recordExtractedBytes(count);
+  }
+
+  @override
+  int get length => _output.length;
+
+  @override
+  bool get isOpen => _output.isOpen;
+
+  @override
+  void open() => _output.open();
+
+  @override
+  Future<void> close() => _output.close();
+
+  @override
+  void closeSync() => _output.closeSync();
+
+  @override
+  void clear() => _output.clear();
+
+  @override
+  void flush() => _output.flush();
+
+  @override
+  void writeByte(int value) {
+    _reserve(1);
+    _output.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    _reserve(length ?? bytes.length);
+    _output.writeBytes(bytes, length: length);
+  }
+
+  @override
+  void writeStream(InputStream stream) {
+    _reserve(stream.length);
+    _output.writeStream(stream);
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _output.subset(start, end);
+}
+
+/// Inflates a small archive entry into memory while enforcing a hard byte cap
+/// during inflation so spoofed ZIP headers cannot trigger OOM.
+Uint8List readBoundedArchiveBytes(
+  ArchiveFile entry, {
+  required int maxBytes,
+  ArchiveExtractionBudget? budget,
+}) {
+  final out = _BoundedMemoryOutput(maxBytes: maxBytes, budget: budget);
+  entry.writeContent(out, freeMemory: true);
+  return out.getBytes();
+}
+
+class _BoundedMemoryOutput extends OutputStream {
+  _BoundedMemoryOutput({required this.maxBytes, this.budget})
+    : _output = OutputMemoryStream(),
+      super(byteOrder: ByteOrder.littleEndian);
+
+  final OutputMemoryStream _output;
+  final int maxBytes;
+  final ArchiveExtractionBudget? budget;
+  int _written = 0;
+
+  void _reserve(int count) {
+    if (count < 0) return;
+    _written += count;
+    if (_written > maxBytes) {
+      throw const FormatException('压缩包条目解压体积超出安全上限');
+    }
+    budget?.recordExtractedBytes(count);
+  }
+
+  @override
+  Uint8List getBytes() => _output.getBytes();
+
+  @override
+  int get length => _output.length;
+
+  @override
+  bool get isOpen => _output.isOpen;
+
+  @override
+  void open() => _output.open();
+
+  @override
+  Future<void> close() => _output.close();
+
+  @override
+  void closeSync() => _output.closeSync();
+
+  @override
+  void clear() => _output.clear();
+
+  @override
+  void flush() => _output.flush();
+
+  @override
+  void writeByte(int value) {
+    _reserve(1);
+    _output.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    _reserve(length ?? bytes.length);
+    _output.writeBytes(bytes, length: length);
+  }
+
+  @override
+  void writeStream(InputStream stream) {
+    _reserve(stream.length);
+    _output.writeStream(stream);
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _output.subset(start, end);
 }

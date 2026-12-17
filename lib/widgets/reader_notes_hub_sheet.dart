@@ -138,7 +138,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
       if (saved) {
         AppToast.success(context, '笔记已导出为 Markdown 文件', colors: widget.colors);
       } else {
-        AppToast.show(context, '已取消导出', colors: widget.colors);
+        AppToast.info(context, '已取消导出', colors: widget.colors);
       }
     } on Object {
       if (mounted) {
@@ -290,18 +290,23 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
             ),
             Divider(height: 1, color: colors.border),
             Expanded(
-              child: AppTabTransition(
-                index: _tab.index,
-                animateSize: false,
-                child: _tab == _HubTab.bookmarks
-                    ? KeyedSubtree(
-                        key: const ValueKey<_HubTab>(_HubTab.bookmarks),
-                        child: _buildBookmarksList(colors),
-                      )
-                    : KeyedSubtree(
-                        key: ValueKey<_HubTab>(_tab),
-                        child: _buildNotesList(colors),
-                      ),
+              child: AppScrollEdgeFade(
+                color: colors.headerBg,
+                fadeTop: true,
+                fadeBottom: true,
+                child: AppTabTransition(
+                  index: _tab.index,
+                  animateSize: false,
+                  child: _tab == _HubTab.bookmarks
+                      ? KeyedSubtree(
+                          key: const ValueKey<_HubTab>(_HubTab.bookmarks),
+                          child: _buildBookmarksList(colors),
+                        )
+                      : KeyedSubtree(
+                          key: ValueKey<_HubTab>(_tab),
+                          child: _buildNotesList(colors),
+                        ),
+                ),
               ),
             ),
           ],
@@ -334,25 +339,36 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
           ),
           const SizedBox(width: AppSpacing.sm),
           for (final color in NoteColor.values) ...[
-            GestureDetector(
-              onTap: () => setState(() {
-                _colorFilter = _colorFilter == color ? null : color;
-              }),
-              child: AnimatedScale(
-                scale: _colorFilter == color ? 1.16 : 1.0,
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutBack,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  width: 20,
-                  height: 20,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color.swatchColor(isDark),
-                    border: _colorFilter == color
-                        ? Border.all(color: colors.text, width: 2)
-                        : null,
+            Semantics(
+              button: true,
+              selected: _colorFilter == color,
+              label: '${color.label}色标筛选',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() {
+                  _colorFilter = _colorFilter == color ? null : color;
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 7,
+                  ),
+                  child: AnimatedScale(
+                    scale: _colorFilter == color ? 1.16 : 1.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutBack,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: color.swatchColor(isDark),
+                        border: _colorFilter == color
+                            ? Border.all(color: colors.text, width: 2)
+                            : null,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -466,6 +482,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
 
     return ListView.separated(
       controller: widget.scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(
         AppSpacing.lg,
         AppSpacing.md,
@@ -538,7 +555,9 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   Text(
-                    '阅读时点击顶栏的书签图标即可记下当前位置。',
+                    widget.isPdf
+                        ? '阅读时点击底栏的书签图标即可记下当前页。'
+                        : '阅读时点击顶栏的书签图标即可记下当前位置。',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: colors.secondary,
@@ -556,6 +575,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
 
     return ListView.separated(
       controller: widget.scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(
         AppSpacing.lg,
         AppSpacing.md,
@@ -617,7 +637,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                         const SizedBox(height: 4),
                         Text(
                           widget.isPdf
-                              ? '第 ${bookmark.chapterIndex + 1} 页'
+                              ? '阅读进度 $percent%'
                               : '章内 $percent% · ${_formatBookmarkDate(bookmark.createdAt)}',
                           style: TextStyle(color: colors.secondary, fontSize: 11),
                         ),

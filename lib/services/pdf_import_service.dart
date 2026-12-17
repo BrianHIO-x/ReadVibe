@@ -42,6 +42,7 @@ Future<Book> importPdf(
         );
       }
     }
+    final finalStat = await managedFile.stat();
     final title = p.basenameWithoutExtension(fileName).trim();
     return Book(
       id: id,
@@ -50,7 +51,7 @@ Future<Book> importPdf(
       chapters: const <Chapter>[],
       chapterCount: 0,
       importDate: now,
-      fileSize: stat.size,
+      fileSize: finalStat.size > 0 ? finalStat.size : stat.size,
       sourcePath: managedFile.path,
       pageCount: pageCount,
     );

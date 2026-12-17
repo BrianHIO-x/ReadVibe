@@ -11,6 +11,7 @@ import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_choice_pill.dart';
+import '../widgets/app_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/reader_note_card.dart';
 import '../widgets/reader_note_composer_sheet.dart';
@@ -136,9 +137,10 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
       allowDelete: true,
     );
     if (draft == null || !mounted) return;
-    final bookNotes = _allNotes
+    final previousBookNotes = _allNotes
         .where((item) => item.bookId == note.bookId)
-        .toList();
+        .toList(growable: false);
+    final bookNotes = List<ReaderNote>.of(previousBookNotes);
     if (draft.deleted) {
       bookNotes.removeWhere((item) => item.id == note.id);
     } else {
@@ -157,22 +159,44 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
     }
     await widget.storage.saveNotes(note.bookId, bookNotes);
     await _loadNotes();
+    if (!mounted) return;
+    if (draft.deleted) {
+      _showDeleteUndoToast(note.bookId, previousBookNotes);
+    } else {
+      AppToast.success(context, '笔记已更新', colors: widget.colors);
+    }
   }
 
   Future<void> _deleteNote(ReaderNote note) async {
-    final bookNotes = _allNotes
-        .where((item) => item.bookId == note.bookId && item.id != note.id)
+    final previousBookNotes = _allNotes
+        .where((item) => item.bookId == note.bookId)
+        .toList(growable: false);
+    final bookNotes = previousBookNotes
+        .where((item) => item.id != note.id)
         .toList();
     await widget.storage.saveNotes(note.bookId, bookNotes);
     await _loadNotes();
-    if (mounted) {
-      AppToast.info(
-        context,
-        '已删除笔记',
-        colors: widget.colors,
-        icon: Icons.delete_outline_rounded,
-      );
-    }
+    if (!mounted) return;
+    _showDeleteUndoToast(note.bookId, previousBookNotes);
+  }
+
+  void _showDeleteUndoToast(
+    String bookId,
+    List<ReaderNote> previousBookNotes,
+  ) {
+    AppToast.info(
+      context,
+      '已删除笔记',
+      colors: widget.colors,
+      icon: Icons.delete_outline_rounded,
+      actionLabel: '撤销',
+      onAction: () {
+        unawaited(() async {
+          await widget.storage.saveNotes(bookId, previousBookNotes);
+          await _loadNotes();
+        }());
+      },
+    );
   }
 
   @override
@@ -266,35 +290,48 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
                             child: Row(
                               children: [
                                 for (final color in NoteColor.values)
-                                  GestureDetector(
-                                    onTap: () => setState(() {
-                                      _selectedColor =
-                                          _selectedColor == color ? null : color;
-                                    }),
-                                    child: AnimatedScale(
-                                      scale: _selectedColor == color
-                                          ? 1.16
-                                          : 1.0,
-                                      duration: const Duration(
-                                        milliseconds: 180,
-                                      ),
-                                      curve: Curves.easeOutBack,
-                                      child: AnimatedContainer(
-                                        duration: const Duration(
-                                          milliseconds: 180,
+                                  Semantics(
+                                    button: true,
+                                    selected: _selectedColor == color,
+                                    label: '${color.label}色标筛选',
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => setState(() {
+                                        _selectedColor =
+                                            _selectedColor == color
+                                            ? null
+                                            : color;
+                                      }),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 7,
                                         ),
-                                        width: 22,
-                                        height: 22,
-                                        margin: const EdgeInsets.only(right: 8),
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: color.swatchColor(isDark),
-                                          border: _selectedColor == color
-                                              ? Border.all(
-                                                  color: colors.text,
-                                                  width: 2,
-                                                )
-                                              : null,
+                                        child: AnimatedScale(
+                                          scale: _selectedColor == color
+                                              ? 1.16
+                                              : 1.0,
+                                          duration: const Duration(
+                                            milliseconds: 180,
+                                          ),
+                                          curve: Curves.easeOutBack,
+                                          child: AnimatedContainer(
+                                            duration: const Duration(
+                                              milliseconds: 180,
+                                            ),
+                                            width: 22,
+                                            height: 22,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: color.swatchColor(isDark),
+                                              border: _selectedColor == color
+                                                  ? Border.all(
+                                                      color: colors.text,
+                                                      width: 2,
+                                                    )
+                                                  : null,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -368,54 +405,69 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
                               style: TextStyle(color: colors.secondary),
                             ),
                           )
-                        : ListView.separated(
-                            padding: EdgeInsets.fromLTRB(
-                              AppSpacing.lg,
-                              AppSpacing.md,
-                              AppSpacing.lg,
-                              AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                            ),
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: AppSpacing.sm),
-                            itemBuilder: (context, index) {
-                              final note = filtered[index];
-                              final book = _booksById[note.bookId];
-                              return ReaderNoteCard(
-                                note: note,
-                                colors: colors,
-                                bookTitle: book?.title,
-                                onTap: () async {
-                                  if (book == null) return;
-                                  Navigator.of(context).pop();
-                                  await widget.onOpenNote(book, note);
-                                },
-                                onEdit: () => unawaited(_editNote(note)),
-                                onQuoteCard: () {
-                                  if (book == null) return;
-                                  unawaited(
-                                    showReaderQuoteCardSheet(
-                                      context: context,
+                        : AppScrollEdgeFade(
+                            color: colors.background,
+                            fadeTop: true,
+                            fadeBottom: true,
+                            child: ListView.separated(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              padding: EdgeInsets.fromLTRB(
+                                AppSpacing.lg,
+                                AppSpacing.md,
+                                AppSpacing.lg,
+                                AppSpacing.xl +
+                                    MediaQuery.paddingOf(context).bottom,
+                              ),
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: AppSpacing.sm),
+                              itemBuilder: (context, index) {
+                                final note = filtered[index];
+                                final book = _booksById[note.bookId];
+                                return ReaderNoteCard(
+                                  note: note,
+                                  colors: colors,
+                                  bookTitle: book?.title,
+                                  onTap: () async {
+                                    if (book == null) return;
+                                    Navigator.of(context).pop();
+                                    await widget.onOpenNote(book, note);
+                                  },
+                                  onEdit: () => unawaited(_editNote(note)),
+                                  onQuoteCard: () {
+                                    if (book == null) return;
+                                    unawaited(
+                                      showReaderQuoteCardSheet(
+                                        context: context,
+                                        colors: colors,
+                                        bookTitle: book.title,
+                                        author: book.author,
+                                        note: note,
+                                        runWithSystemDialog:
+                                            widget.runWithSystemDialog,
+                                      ),
+                                    );
+                                  },
+                                  onCopy: () async {
+                                    final text = [
+                                      if (note.hasQuote) '「${note.quote}」',
+                                      if (note.hasContent) note.content,
+                                    ].join('\n\n');
+                                    await Clipboard.setData(
+                                      ClipboardData(text: text),
+                                    );
+                                    if (!context.mounted) return;
+                                    AppToast.success(
+                                      context,
+                                      '已复制笔记',
                                       colors: colors,
-                                      bookTitle: book.title,
-                                      author: book.author,
-                                      note: note,
-                                      runWithSystemDialog: widget.runWithSystemDialog,
-                                    ),
-                                  );
-                                },
-                                onCopy: () async {
-                                  final text = [
-                                    if (note.hasQuote) '「${note.quote}」',
-                                    if (note.hasContent) note.content,
-                                  ].join('\n\n');
-                                  await Clipboard.setData(ClipboardData(text: text));
-                                  if (!context.mounted) return;
-                                  AppToast.success(context, '已复制笔记', colors: colors);
-                                },
-                                onDelete: () => unawaited(_deleteNote(note)),
-                              );
-                            },
+                                    );
+                                  },
+                                  onDelete: () => unawaited(_deleteNote(note)),
+                                );
+                              },
+                            ),
                           ),
                   ),
                 ],

@@ -21,20 +21,27 @@ extension PdfPageTextSourceInfo on PdfPageTextSource {
   };
 }
 
+typedef PdfPageTextLoader =
+    Future<({String text, PdfPageTextSource source})> Function({
+      required bool forceOcr,
+    });
+
 /// Selectable view of one PDF page's text.
 ///
-/// PDF pages render as bitmaps, so the page itself cannot carry a selection.
-/// This sheet puts the same words into a normal text selection, bringing back
-/// copy, share, system text actions, and one-tap note creation.
+/// Opens immediately with a loading indicator while text extraction or on-device
+/// OCR runs, supports inline re-OCR, and returns any selected quote via
+/// `Navigator.pop<String>` so a note composer sheet opens cleanly afterward.
 class PdfPageTextSheet extends StatefulWidget {
   const PdfPageTextSheet({
     super.key,
     required this.pageNumber,
-    required this.text,
-    required this.source,
     required this.colors,
     required this.scrollController,
-    this.onAddNote,
+    this.text = '',
+    this.source = PdfPageTextSource.textLayer,
+    this.loadText,
+    this.initialForceOcr = false,
+    this.allowAddNote = false,
   });
 
   final int pageNumber;
@@ -42,7 +49,9 @@ class PdfPageTextSheet extends StatefulWidget {
   final PdfPageTextSource source;
   final ReaderThemeColors colors;
   final ScrollController scrollController;
-  final Future<void> Function(String selectedQuote)? onAddNote;
+  final PdfPageTextLoader? loadText;
+  final bool initialForceOcr;
+  final bool allowAddNote;
 
   @override
   State<PdfPageTextSheet> createState() => _PdfPageTextSheetState();
@@ -51,21 +60,63 @@ class PdfPageTextSheet extends StatefulWidget {
 class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
   final _selectionKey = GlobalKey<SelectionAreaState>();
   SelectedContent? _selected;
+  late String _text;
+  late PdfPageTextSource _source;
+  bool _loading = false;
+  int _loadSerial = 0;
 
-  Future<void> _addSelectedAsNote() async {
+  @override
+  void initState() {
+    super.initState();
+    _text = widget.text;
+    _source = widget.source;
+    if (widget.loadText != null) {
+      unawaited(_runLoad(forceOcr: widget.initialForceOcr));
+    }
+  }
+
+  Future<void> _runLoad({required bool forceOcr}) async {
+    final loader = widget.loadText;
+    if (loader == null) return;
+    final serial = ++_loadSerial;
+    setState(() {
+      _loading = true;
+      if (forceOcr) _source = PdfPageTextSource.ocr;
+    });
+    try {
+      final result = await loader(forceOcr: forceOcr);
+      if (!mounted || serial != _loadSerial) return;
+      setState(() {
+        _text = result.text;
+        _source = result.source;
+        _loading = false;
+      });
+    } on Object {
+      if (!mounted || serial != _loadSerial) return;
+      setState(() => _loading = false);
+      AppToast.error(context, '文字提取失败，请重试', colors: widget.colors);
+    }
+  }
+
+  void _addSelectedAsNote() {
     final quote = _selected?.plainText.trim() ?? '';
-    final handler = widget.onAddNote;
     ContextMenuController.removeAny();
     _selectionKey.currentState?.selectableRegion.clearSelection();
-    if (handler == null || quote.isEmpty) return;
-    Navigator.of(context).pop();
-    await handler(quote);
+    if (!widget.allowAddNote || quote.isEmpty) return;
+    Navigator.of(context).pop<String>(quote);
   }
 
   @override
   Widget build(BuildContext context) {
-    final body = widget.text.trim();
+    final body = _text.trim();
     final colors = widget.colors;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final subtitle = _loading
+        ? (_source == PdfPageTextSource.ocr
+              ? '正在本机离线识别本页文字…'
+              : '正在提取本页文字…')
+        : (body.isEmpty ? '这一页没有可提取的文字' : _source.label);
+
     return AppSheetSurface(
       colors: colors,
       animateSize: false,
@@ -76,31 +127,92 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
           children: [
             AppSheetHeader(
               title: '第 ${widget.pageNumber} 页文字',
-              subtitle: body.isEmpty ? '这一页没有可提取的文字' : widget.source.label,
+              subtitle: subtitle,
+              trailing: widget.loadText != null
+                  ? IconButton(
+                      tooltip: '使用本机 OCR 重新识别',
+                      onPressed: _loading
+                          ? null
+                          : () => unawaited(_runLoad(forceOcr: true)),
+                      icon: Icon(
+                        Icons.document_scanner_outlined,
+                        size: 20,
+                        color: colors.secondary,
+                      ),
+                    )
+                  : null,
             ),
             Divider(height: 1, color: colors.border),
             Expanded(
-              child: body.isEmpty
+              child: _loading
+                  ? Center(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          AppSpacing.xl,
+                          AppSpacing.xl,
+                          AppSpacing.xl,
+                          AppSpacing.xl + bottomInset,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(color: colors.accent),
+                            const SizedBox(height: AppSpacing.md),
+                            Text(
+                              subtitle,
+                              style: TextStyle(
+                                color: colors.secondary,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : body.isEmpty
                   ? LayoutBuilder(
                       builder: (context, constraints) => SingleChildScrollView(
                         controller: widget.scrollController,
                         physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(AppSpacing.xl),
+                        padding: EdgeInsets.fromLTRB(
+                          AppSpacing.xl,
+                          AppSpacing.xl,
+                          AppSpacing.xl,
+                          AppSpacing.xl + bottomInset,
+                        ),
                         child: ConstrainedBox(
                           constraints: BoxConstraints(
-                            minHeight: (constraints.maxHeight -
-                                    AppSpacing.xl * 2)
-                                .clamp(0.0, double.infinity),
+                            minHeight:
+                                (constraints.maxHeight -
+                                        AppSpacing.xl * 2 -
+                                        bottomInset)
+                                    .clamp(0.0, double.infinity),
                           ),
                           child: Center(
-                            child: Text(
-                              '这一页是纯图像，或者识别没有得到结果。\n'
-                              '可以在工具菜单里对当前页再做一次文字识别。',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: colors.secondary,
-                                height: 1.6,
-                              ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '这一页是纯图像，或者文字层为空。',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: colors.secondary,
+                                    height: 1.6,
+                                  ),
+                                ),
+                                if (widget.loadText != null) ...[
+                                  const SizedBox(height: AppSpacing.md),
+                                  FilledButton.icon(
+                                    onPressed: () =>
+                                        unawaited(_runLoad(forceOcr: true)),
+                                    icon: const Icon(
+                                      Icons.document_scanner_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('使用本机 OCR 识别本页'),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                         ),
@@ -108,7 +220,9 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
                     )
                   : SelectionArea(
                       key: _selectionKey,
-                      onSelectionChanged: (content) => _selected = content,
+                      onSelectionChanged: (content) {
+                        _selected = content;
+                      },
                       contextMenuBuilder: (context, selectableRegionState) {
                         final defaults =
                             selectableRegionState.contextMenuButtonItems;
@@ -127,10 +241,10 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
                               ),
                               _ => item,
                             },
-                          if (widget.onAddNote != null && quote.isNotEmpty)
+                          if (widget.allowAddNote && quote.isNotEmpty)
                             ContextMenuButtonItem(
                               label: '写笔记',
-                              onPressed: () => unawaited(_addSelectedAsNote()),
+                              onPressed: _addSelectedAsNote,
                             ),
                         ];
                         return AdaptiveTextSelectionToolbar.buttonItems(
@@ -138,41 +252,46 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
                           buttonItems: items,
                         );
                       },
-                      child: ListView(
-                        controller: widget.scrollController,
-                        padding: const EdgeInsets.fromLTRB(
-                          20,
-                          AppSpacing.md,
-                          20,
-                          AppSpacing.xl,
-                        ),
-                        children: [
-                          Text(
-                            body,
-                            style: TextStyle(
-                              color: colors.text,
-                              fontSize: 15,
-                              height: 1.75,
-                            ),
+                      child: AppScrollEdgeFade(
+                        color: colors.headerBg,
+                        fadeTop: true,
+                        fadeBottom: true,
+                        child: ListView(
+                          controller: widget.scrollController,
+                          padding: const EdgeInsets.fromLTRB(
+                            20,
+                            AppSpacing.md,
+                            20,
+                            AppSpacing.xl,
                           ),
-                        ],
+                          children: [
+                            Text(
+                              body,
+                              style: TextStyle(
+                                color: colors.text,
+                                fontSize: 15,
+                                height: 1.75,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
             ),
-            if (body.isNotEmpty) ...[
+            if (!_loading && body.isNotEmpty) ...[
               Divider(height: 1, color: colors.border),
               Padding(
                 padding: EdgeInsets.fromLTRB(
                   20,
                   AppSpacing.sm,
                   20,
-                  AppSpacing.sm + MediaQuery.paddingOf(context).bottom,
+                  AppSpacing.sm + bottomInset,
                 ),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        widget.onAddNote != null
+                        widget.allowAddNote
                             ? '长按选句可直接写笔记'
                             : '长按可以选择部分文字',
                         style: TextStyle(
@@ -188,7 +307,12 @@ class _PdfPageTextSheetState extends State<PdfPageTextSheet> {
                       onCopy: () async {
                         await Clipboard.setData(ClipboardData(text: body));
                         if (!context.mounted) return;
-                        AppToast.success(context, '本页文字已复制', colors: colors);
+                        AppToast.success(
+                          context,
+                          '本页文字已复制',
+                          bottomOffset: 64,
+                          colors: colors,
+                        );
                       },
                     ),
                   ],

@@ -22,7 +22,8 @@ final _commonChineseRunes =
 // A line such as "第一卷载官股——皇室内帑、户部出资。" or "Partly because she fell."
 // is ordinary prose, not a chapter heading.
 final _proseEndingPattern = RegExp(
-  r'''(?:[。，；,;]|(?<![0-9０-９IVXLCDM])\.)[”’」』）)"']*$''',
+  r'''(?:[。，；！？!?…—,;]|(?<![0-9０-９IVXLCDM])\.)[”’」』）)"']*$''',
+  caseSensitive: false,
 );
 
 final _markdownHeadingPrefix = RegExp(r'^(?:#{1,6}|＃{1,6})[ \t　]*(.+)$');
@@ -37,7 +38,7 @@ final _chapterPatterns = [
     r'^卷[一二两兩三四五六七八九十百千万萬零〇０-９0-9]+(?:$|[\s　:：—–\-（(【\[])',
   ),
   RegExp(
-    r'^(?:Chapter|Part)\s+(?:[0-9０-９]+|(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})))(?:$|[\s　:：.．—–\-（(【\[])',
+    r'^(?:Chapter|Part)\s+(?:[0-9０-９]+|(?=[IVXLCDM])(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})))(?:$|[\s　:：.．—–\-（(【\[])',
     caseSensitive: false,
   ),
   RegExp(
@@ -135,18 +136,27 @@ Book buildBookFromText({
 /// accepts only explicit, conventional labels near the beginning of a file;
 /// it never guesses an author from arbitrary prose or from a hyphenated name.
 ({String author}) inferPlainTextMetadata(String content) {
-  final lines = splitTxtLines(content).take(40);
+  // Scan only the first 40 lines directly instead of splitting a 50+ MB novel
+  // twice into a list of hundreds of thousands of lines.
   final authorPattern = RegExp(
     r'^(?:作\s*者|作者名|撰写|著者|編者|编者)\s*[:：]\s*(.{1,80})$',
     caseSensitive: false,
   );
-  for (final rawLine in lines) {
-    final line = _trimTxtLine(rawLine);
+  var start = 0;
+  var scanned = 0;
+  final matches = _txtLineBreakPattern.allMatches(content).iterator;
+  while (scanned < 40) {
+    final hasBreak = matches.moveNext();
+    final end = hasBreak ? matches.current.start : content.length;
+    final line = _trimTxtLine(content.substring(start, end));
     final match = authorPattern.firstMatch(line);
     final value = match?.group(1)?.trim() ?? '';
     if (value.isNotEmpty && !RegExp(r'[。！？!?\n\r]').hasMatch(value)) {
       return (author: value);
     }
+    scanned++;
+    if (!hasBreak) break;
+    start = matches.current.end;
   }
   return (author: '');
 }
@@ -187,16 +197,9 @@ Book upgradeLegacyTxtBook(Book book) {
   // still applies every v3 rule to surviving titles and body text instead of
   // leaving recoverable v2 books permanently on the old schema.
 
-  return Book(
-    id: book.id,
-    title: book.title,
-    author: book.author,
-    format: book.format,
+  return book.copyWith(
     chapters: chapters,
-    importDate: book.importDate,
-    fileSize: book.fileSize,
     txtParserVersion: currentTxtParserVersion,
-    isPrivate: book.isPrivate,
   );
 }
 
@@ -448,11 +451,6 @@ int _readabilityScore(String text) {
       ? text
       : '${text.substring(0, 128 * 1024)}${text.substring(text.length - 128 * 1024)}';
   var score = 0;
-  for (final codeUnit in sample.codeUnits) {
-    if (codeUnit >= 0xD800 && codeUnit <= 0xDFFF) {
-      // Unpaired/raw surrogates are handled separately below via runes check.
-    }
-  }
   for (final rune in sample.runes) {
     if (rune == 0xfffd) {
       score -= 120;
@@ -497,10 +495,12 @@ int _readabilityScore(String text) {
 }
 
 String _decodeUtf16(List<int> bytes, Endian endian) {
-  final data = ByteData.sublistView(Uint8List.fromList(bytes));
-  final codeUnits = <int>[];
-  for (var offset = 0; offset + 1 < data.lengthInBytes; offset += 2) {
-    codeUnits.add(data.getUint16(offset, endian));
+  final raw = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  final data = ByteData.sublistView(raw);
+  final count = data.lengthInBytes ~/ 2;
+  final codeUnits = Uint16List(count);
+  for (var i = 0; i < count; i++) {
+    codeUnits[i] = data.getUint16(i * 2, endian);
   }
   return String.fromCharCodes(codeUnits);
 }
@@ -537,6 +537,7 @@ List<Chapter> extractTxtChapters(List<String> lines) {
 
   final chapters = <Chapter>[];
   String? activeVolumeTitle;
+  String? pendingVolumeTitle;
 
   // Never discard text before the first detected heading. It may be a preface,
   // publication information, or (as in the reported book) real opening prose.
@@ -557,13 +558,43 @@ List<Chapter> extractTxtChapters(List<String> lines) {
     final content = normalizeTxtContent(lines.getRange(start + 1, end));
     final title = chapterStarts[i].title;
     if (isVolumeChapterTitle(title)) {
-      activeVolumeTitle = title;
+      if (content.isNotEmpty) {
+        activeVolumeTitle = title;
+        pendingVolumeTitle = null;
+      } else {
+        // An empty volume marker may be part of a front-matter TOC listing
+        // ("第一卷\n第二卷\n第三卷\n第一章..."). Only promote it if a non-empty
+        // chapter immediately follows; consecutive empty volume lines do not
+        // leak the last TOC volume onto chapter 1 unless it directly precedes
+        // readable chapters.
+        final nextHasContent =
+            i + 1 < chapterStarts.length &&
+            !isVolumeChapterTitle(chapterStarts[i + 1].title) &&
+            normalizeTxtContent(
+              lines.getRange(
+                chapterStarts[i + 1].index + 1,
+                i + 2 < chapterStarts.length
+                    ? chapterStarts[i + 2].index
+                    : lines.length,
+              ),
+            ).isNotEmpty;
+        if (nextHasContent) {
+          pendingVolumeTitle = title;
+        } else {
+          pendingVolumeTitle = null;
+        }
+        continue;
+      }
     }
 
     // Adjacent table-of-contents entries and duplicate headings used to create
     // selectable chapters with a completely blank page. Empty entries are not
     // useful reading destinations, so omit them.
     if (content.isEmpty) continue;
+    if (pendingVolumeTitle != null) {
+      activeVolumeTitle = pendingVolumeTitle;
+      pendingVolumeTitle = null;
+    }
     chapters.add(
       Chapter(
         index: chapters.length,

@@ -108,20 +108,30 @@ class UpdateService implements UpdateChecker {
     }
     final answers = <UpdateCheckResult>[];
     final firstAnswer = Completer<void>();
+    final activeClients = <HttpClient>[];
     final pending = Future.wait([
       for (final feed in _feeds)
         () async {
           try {
-            answers.add(parseRelease(await _readFeed(feed), current));
+            answers.add(
+              parseRelease(await _readFeed(feed, activeClients), current),
+            );
             if (!firstAnswer.isCompleted) firstAnswer.complete();
           } on Object {
             // A blocked/limited endpoint or an HTML proxy error is not "latest".
           }
         }(),
     ]);
-    await Future.any([pending, firstAnswer.future]);
-    if (answers.isNotEmpty) {
-      await pending.timeout(_answerGrace, onTimeout: () => const []);
+    try {
+      await Future.any([pending, firstAnswer.future]);
+      if (answers.isNotEmpty) {
+        await pending.timeout(_answerGrace, onTimeout: () => const []);
+      }
+    } finally {
+      for (final client in List<HttpClient>.of(activeClients)) {
+        client.close(force: true);
+      }
+      activeClients.clear();
     }
     if (answers.isEmpty) return const UpdateCheckResult.error();
     final newest = answers.where((answer) => answer.info != null).toList()
@@ -135,8 +145,9 @@ class UpdateService implements UpdateChecker {
     return newest.isEmpty ? const UpdateCheckResult.upToDate() : newest.first;
   }
 
-  Future<Object?> _readFeed(Uri feed) async {
+  Future<Object?> _readFeed(Uri feed, List<HttpClient> activeClients) async {
     final client = HttpClient();
+    activeClients.add(client);
     try {
       return await (() async {
         final request = await client.getUrl(feed);
@@ -155,6 +166,7 @@ class UpdateService implements UpdateChecker {
         return jsonDecode(utf8.decode(bytes));
       })().timeout(timeout);
     } finally {
+      activeClients.remove(client);
       client.close(force: true);
     }
   }
@@ -236,7 +248,7 @@ class UpdateService implements UpdateChecker {
   /// (`SHA-256：…` or `SHA-256: …`, optionally wrapped in backticks or bold).
   static String? sha256FromNotes(String notes) {
     final match = RegExp(
-      'SHA-256[*`]*\\s*[：:]\\s*[`*]*([0-9a-fA-F]{64})[`*]*',
+      'SHA-?256[*_`]*\\s*[：:]\\s*[`*_]*([0-9a-fA-F]{64})[`*_]*',
       caseSensitive: false,
     ).firstMatch(notes);
     return match?.group(1);

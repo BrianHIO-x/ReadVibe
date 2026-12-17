@@ -510,8 +510,8 @@ class _ReaderSelectionAreaState extends State<ReaderSelectionArea> {
                     children: [
                       SizedBox(
                         height: math.max(
-                          120.0,
-                          74.0 + MediaQuery.textScalerOf(context).scale(33.0),
+                          124.0,
+                          78.0 + MediaQuery.textScalerOf(context).scale(42.0),
                         ),
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,

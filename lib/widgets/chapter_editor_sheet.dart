@@ -720,14 +720,18 @@ class _ChapterEditorSheetState extends State<ChapterEditorSheet>
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              SizedBox(
-                width: 56,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 44),
                 child: Text(
                   counter,
                   textAlign: TextAlign.right,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colors.secondary, fontSize: 12),
+                  softWrap: false,
+                  style: TextStyle(
+                    color: colors.secondary,
+                    fontSize: 12,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
               IconButton(

@@ -77,6 +77,7 @@ class PrivateShelfController {
 
   ({int elapsedRealtimeMs, int bootCount, int wallTimeMs})?
   _backgroundLeftClock;
+  int? _backgroundLeftWallMs;
   bool _awaitingTimedUnlockCheck = false;
   bool _pendingColdStartRestore = false;
   String? _pendingColdStartBookId;
@@ -148,25 +149,41 @@ class PrivateShelfController {
     }
     if (_awaitingTimedUnlockCheck) return;
     _awaitingTimedUnlockCheck = true;
-    _backgroundLeftClock = await lock.readMonotonicClock();
+    final wallLeftMs = DateTime.now().millisecondsSinceEpoch;
+    _backgroundLeftWallMs = wallLeftMs;
+    final clock = await lock.readMonotonicClock();
+    if (_awaitingTimedUnlockCheck && _backgroundLeftWallMs == wallLeftMs) {
+      _backgroundLeftClock = clock;
+    }
   }
 
   Future<void> _evaluateTimedBackgroundLock() async {
     _awaitingTimedUnlockCheck = false;
     final left = _backgroundLeftClock;
+    final leftWallMs = _backgroundLeftWallMs;
     _backgroundLeftClock = null;
+    _backgroundLeftWallMs = null;
     if (!_isOpen || !_config.configured || gate.locked || !isMounted()) return;
     final now = await lock.readMonotonicClock();
     var expired = false;
-    if (left == null || now == null) {
-      expired = true;
-    } else if (left.bootCount >= 0 && now.bootCount != left.bootCount) {
-      expired = true;
-    } else if (now.elapsedRealtimeMs < left.elapsedRealtimeMs) {
-      expired = true;
+    if (left != null && now != null) {
+      if (left.bootCount >= 0 && now.bootCount != left.bootCount) {
+        expired = true;
+      } else if (now.elapsedRealtimeMs < left.elapsedRealtimeMs) {
+        expired = true;
+      } else {
+        final elapsedMs = now.elapsedRealtimeMs - left.elapsedRealtimeMs;
+        expired = elapsedMs >= _config.lockDelay.duration.inMilliseconds;
+      }
+    } else if (leftWallMs != null) {
+      // Fallback when returning before the async monotonic clock probe finished
+      // on pause: avoid falsely locking on a sub-second background bounce.
+      final elapsedWallMs = DateTime.now().millisecondsSinceEpoch - leftWallMs;
+      expired =
+          elapsedWallMs < 0 ||
+          elapsedWallMs >= _config.lockDelay.duration.inMilliseconds;
     } else {
-      final elapsedMs = now.elapsedRealtimeMs - left.elapsedRealtimeMs;
-      expired = elapsedMs >= _config.lockDelay.duration.inMilliseconds;
+      expired = true;
     }
     if (expired && isMounted()) {
       syncThemeColors(colorsProvider());
@@ -429,8 +446,14 @@ class PrivateShelfController {
   }
 
   Future<bool> clearPrivateShelf({bool requireConfirm = true}) async {
+    List<Book> latestBooks;
+    try {
+      latestBooks = await storage.getBookSummaries();
+    } on Object {
+      latestBooks = allBooksProvider();
+    }
     final privateBooks = <Book>[
-      for (final book in allBooksProvider())
+      for (final book in latestBooks)
         if (book.isPrivate) book,
     ];
     if (requireConfirm) {
@@ -461,6 +484,7 @@ class PrivateShelfController {
     }
     try {
       await storage.deleteBooks(privateBooks.map((book) => book.id));
+      await storage.saveShelfGroups(const <String>[], private: true);
       await lock.clear();
       await sessionStore.clearPrivateSession();
     } on Object catch (error, stack) {

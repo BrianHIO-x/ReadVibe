@@ -365,7 +365,6 @@ class KindleBinaryReader {
 
       final parts = <Uint8List>[];
       var fragCursor = 0;
-      var currPosition = 0;
 
       for (var skelIndex = 0; skelIndex < skelEntries.length; skelIndex++) {
         final skel = skelEntries[skelIndex];
@@ -380,25 +379,35 @@ class KindleBinaryReader {
             skelOffset + skelLen > flow0.length) {
           return <Uint8List>[flow0];
         }
+        final basePtr = skelOffset + skelLen;
         final fragments = <({int insertAt, Uint8List bytes})>[];
         for (var k = 0; k < fragmentCount; k++) {
           if (fragCursor >= fragEntries.length) return <Uint8List>[flow0];
           final frag = fragEntries[fragCursor++];
           final fileNumber = frag.tagValue(3, 0);
-          final fragOffset = frag.tagValue(6, 0);
+          final rawFragOffset = frag.tagValue(6, 0);
           final fragLen = frag.tagValue(6, 1);
           final absPos = int.tryParse(frag.label);
           if (fileNumber != skelIndex ||
               absPos == null ||
-              fragOffset == null ||
+              rawFragOffset == null ||
               fragLen == null ||
               fragLen < 0 ||
-              fragOffset < 0 ||
-              fragOffset + fragLen > flow0.length) {
+              rawFragOffset < 0) {
+            return <Uint8List>[flow0];
+          }
+          // In KF8 FRAG tables, tag 6 offset is relative to basePtr
+          // (skelOffset + skelLen) per KindleUnpack; tolerate absolute offsets
+          // if relative exceeds flow0 length.
+          final relStart = basePtr + rawFragOffset;
+          final fragOffset = relStart + fragLen <= flow0.length
+              ? relStart
+              : rawFragOffset;
+          if (fragOffset + fragLen > flow0.length) {
             return <Uint8List>[flow0];
           }
           fragments.add((
-            insertAt: (absPos - currPosition).clamp(0, skelLen),
+            insertAt: (absPos - skelOffset).clamp(0, skelLen),
             bytes: Uint8List.sublistView(flow0, fragOffset, fragOffset + fragLen),
           ));
         }
@@ -424,9 +433,7 @@ class KindleBinaryReader {
             Uint8List.sublistView(flow0, skelOffset + prev, skelOffset + skelLen),
           );
         }
-        final assembled = out.takeBytes();
-        parts.add(assembled);
-        currPosition += assembled.length;
+        parts.add(out.takeBytes());
       }
       return parts.isEmpty ? <Uint8List>[flow0] : parts;
     } on Object {
@@ -773,7 +780,8 @@ class KindleBinaryReader {
         if ((b & 0x80) != 0) break;
       }
       final skip = value - len;
-      if (skip > 0 && pos >= skip) pos -= skip;
+      if (skip > pos) break;
+      if (skip > 0) pos -= skip;
       extra += value;
     }
     if ((flags & 1) != 0 && pos > 0) {
@@ -849,6 +857,7 @@ class KindleBinaryReader {
         if (codeLen == 0) break;
         maxCode = ((((t1 >> 8) + 1) << (32 - codeLen)) - 1) & 0xffffffff;
       } else {
+        if (codeLen == 0) codeLen = 1;
         while (codeLen < 32 && code < huff.minCodeTable[codeLen]) {
           codeLen++;
         }
@@ -886,8 +895,14 @@ class KindleBinaryReader {
         symOffset + 2 + symLen,
       );
       if (isDecompressed) {
+        if (out.length + slice.length > _maxDecompressedBytes) {
+          throw const FormatException('Kindle 正文解压体积超出安全上限');
+        }
         out.add(slice);
       } else {
+        if (out.length > _maxDecompressedBytes) {
+          throw const FormatException('Kindle 正文解压体积超出安全上限');
+        }
         _decompressHuffman(slice, huff, out, depth: depth + 1);
       }
     }
@@ -1135,7 +1150,7 @@ String _decodeAutoKindleBytes(List<int> bytes) {
     // Try Big5 or Windows-1252.
   }
   try {
-    final big5 = Big5.decode(bytes);
+    final big5 = _decodeBig5Chunked(bytes);
     if (!big5.contains('\ufffd')) return big5;
   } on Object {
     // Try Windows-1252.
@@ -1166,11 +1181,35 @@ Endian? _detectBomlessUtf16(List<int> bytes) {
   return null;
 }
 
+String _decodeBig5Chunked(List<int> bytes) {
+  const pieceSize = 2048;
+  final out = StringBuffer();
+  var offset = 0;
+  while (offset < bytes.length) {
+    var end = math.min(offset + pieceSize, bytes.length);
+    if (end < bytes.length) {
+      // Avoid splitting a 2-byte Big5 lead/trail sequence at the chunk edge.
+      var leadCount = 0;
+      var probe = end - 1;
+      while (probe >= offset && bytes[probe] >= 0x81) {
+        leadCount++;
+        probe--;
+      }
+      if (leadCount.isOdd && end > offset + 1) end--;
+    }
+    out.write(Big5.decode(bytes.sublist(offset, end)));
+    offset = end;
+  }
+  return out.toString();
+}
+
 String _decodeUtf16(List<int> bytes, Endian endian) {
-  final view = ByteData.sublistView(Uint8List.fromList(bytes));
-  final codes = <int>[];
-  for (var i = 0; i + 1 < view.lengthInBytes; i += 2) {
-    codes.add(view.getUint16(i, endian));
+  final raw = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  final view = ByteData.sublistView(raw);
+  final count = view.lengthInBytes ~/ 2;
+  final codes = Uint16List(count);
+  for (var i = 0; i < count; i++) {
+    codes[i] = view.getUint16(i * 2, endian);
   }
   return String.fromCharCodes(codes);
 }

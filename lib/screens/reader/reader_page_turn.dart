@@ -687,6 +687,7 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _readingTapOrigin = event.position;
     _readingTapStartedAt = event.timeStamp;
     _readingTapMoved = false;
+    _readingTapStartedWithSelection = _selectionController.active.value;
     if (_settings.readingMode == ReaderReadingMode.simulation) {
       _simulationTurnPointer = event.pointer;
       _simulationTurnOrigin = event.localPosition;
@@ -792,8 +793,12 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
         ? _ReaderScreenState._readingTapTimeout +
               const Duration(milliseconds: 1)
         : event.timeStamp - startedAt;
+    final startedWithSelection = _readingTapStartedWithSelection;
     final shouldToggle =
-        !_readingTapMoved && elapsed <= _ReaderScreenState._readingTapTimeout;
+        !_readingTapMoved &&
+        !startedWithSelection &&
+        !_selectionController.active.value &&
+        elapsed <= _ReaderScreenState._readingTapTimeout;
     _clearReadingTap();
     if (simulationTurnWasActive) {
       _endHorizontalPageTurn(simulationVelocity, width);
@@ -850,6 +855,7 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _readingTapOrigin = null;
     _readingTapStartedAt = null;
     _readingTapMoved = false;
+    _readingTapStartedWithSelection = false;
   }
 
   void _handleHorizontalDragStart(DragStartDetails _) {
@@ -877,17 +883,20 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
         } else if (targetIndex != null) {
           _finishPageTurn(targetIndex);
         }
-        return;
+        // Keep text selection blocked and fall through to initialize origin
+        // snapshot and snapshot warmup for the new continuous swipe gesture.
+        _setTextSelectionBlocked(true);
+      } else {
+        // A fresh gesture grabbed the page mid-settle without finishing it.
+        // The stopped animation left _pageDragOffset partway through its
+        // travel; accumulating the new drag on that leftover snaps the leaf.
+        // Restart from the resting page instead. Pointer tracking belongs to
+        // the new gesture and must survive this reset.
+        _commitPageTurnWhenSettled = false;
+        _pageDragTargetIndex = null;
+        _clearSimulationPageTurnState();
+        _setPageDragOffset(0);
       }
-      // A fresh gesture grabbed the page mid-settle without finishing it.
-      // The stopped animation left _pageDragOffset partway through its
-      // travel; accumulating the new drag on that leftover snaps the leaf.
-      // Restart from the resting page instead. Pointer tracking belongs to
-      // the new gesture and must survive this reset.
-      _commitPageTurnWhenSettled = false;
-      _pageDragTargetIndex = null;
-      _clearSimulationPageTurnState();
-      _setPageDragOffset(0);
     }
     _pageTurnController.stop();
     _pageTurnAnimation = null;
@@ -970,6 +979,14 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
   /// drag only rubber-bands.
   double? _resolveSimulationDrag(double proposed, double width) {
     final goingNext = proposed < 0;
+    if (proposed != 0 &&
+        (!_scrollController.hasClients ||
+            !_scrollController.position.hasContentDimensions)) {
+      final atRealEdge =
+          (goingNext && _chapterIndex >= _book.chapters.length - 1) ||
+          (!goingNext && _chapterIndex <= 0);
+      if (!atRealEdge) return null;
+    }
     final target = proposed == 0
         ? null
         : _simulationTargetForDirection(goingNext: goingNext);
@@ -1178,7 +1195,8 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
       );
     }
     if (target != null &&
-        _pageTurnEffect == SimulationPageTurnEffect.simulation) {
+        _pageTurnEffect == SimulationPageTurnEffect.simulation &&
+        (!target.goingNext || _pageTurnSnapshot == null)) {
       final movingPageOffset = target.goingNext
           ? (_pageTurnOriginSnapshot ?? _currentScrollSnapshot()).offset
           : target.offset;

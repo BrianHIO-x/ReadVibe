@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -16,6 +17,24 @@ class ReaderNoteHighlightSpan {
   final ReaderNote note;
   final int startOffset;
   final int endOffset;
+}
+
+/// Ephemeral highlight painted on a search-result target after jumping into a
+/// chapter, pulsing smoothly out via [opacity].
+class ReaderSearchFlashSpan {
+  const ReaderSearchFlashSpan({
+    required this.startOffset,
+    required this.endOffset,
+    required this.query,
+    required this.color,
+    required this.opacity,
+  });
+
+  final int startOffset;
+  final int endOffset;
+  final String query;
+  final Color color;
+  final ValueListenable<double> opacity;
 }
 
 /// Tracks currently mounted annotated paragraph render boxes so taps on
@@ -57,20 +76,22 @@ class ReaderNoteHighlightRegistry {
 }
 
 /// Decorates any descendant [RenderParagraph] with inline highlights,
-/// underlines, wavy strokes, dashed strokes, and written-note indicators
-/// without altering text layout or simulation pagination metrics.
+/// underlines, wavy strokes, dashed strokes, written-note indicators, and
+/// ephemeral search-hit flashes without altering text layout or pagination.
 class ReaderAnnotatedParagraph extends SingleChildRenderObjectWidget {
   const ReaderAnnotatedParagraph({
     super.key,
     required this.spans,
     required this.isDarkTheme,
     this.registry,
+    this.searchFlash,
     super.child,
   });
 
   final List<ReaderNoteHighlightSpan> spans;
   final bool isDarkTheme;
   final ReaderNoteHighlightRegistry? registry;
+  final ReaderSearchFlashSpan? searchFlash;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -78,6 +99,7 @@ class ReaderAnnotatedParagraph extends SingleChildRenderObjectWidget {
       initialSpans: spans,
       initialIsDarkTheme: isDarkTheme,
       initialRegistry: registry,
+      initialSearchFlash: searchFlash,
     );
   }
 
@@ -89,7 +111,8 @@ class ReaderAnnotatedParagraph extends SingleChildRenderObjectWidget {
     renderObject
       ..spans = spans
       ..isDarkTheme = isDarkTheme
-      ..registry = registry;
+      ..registry = registry
+      ..searchFlash = searchFlash;
   }
 }
 
@@ -110,9 +133,11 @@ class RenderNoteHighlights extends RenderProxyBox {
     required List<ReaderNoteHighlightSpan> initialSpans,
     required bool initialIsDarkTheme,
     ReaderNoteHighlightRegistry? initialRegistry,
+    ReaderSearchFlashSpan? initialSearchFlash,
   }) : _spans = initialSpans,
        _isDarkTheme = initialIsDarkTheme,
-       _registry = initialRegistry;
+       _registry = initialRegistry,
+       _searchFlash = initialSearchFlash;
 
   List<ReaderNoteHighlightSpan> _spans;
   set spans(List<ReaderNoteHighlightSpan> value) {
@@ -136,17 +161,28 @@ class RenderNoteHighlights extends RenderProxyBox {
     if (attached) _registry?.register(this);
   }
 
+  ReaderSearchFlashSpan? _searchFlash;
+  set searchFlash(ReaderSearchFlashSpan? value) {
+    if (identical(_searchFlash, value)) return;
+    if (attached) _searchFlash?.opacity.removeListener(markNeedsPaint);
+    _searchFlash = value;
+    if (attached) _searchFlash?.opacity.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
   final List<_HitRegion> _hitRegions = <_HitRegion>[];
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
     _registry?.register(this);
+    _searchFlash?.opacity.addListener(markNeedsPaint);
   }
 
   @override
   void detach() {
     _registry?.unregister(this);
+    _searchFlash?.opacity.removeListener(markNeedsPaint);
     _hitRegions.clear();
     super.detach();
   }
@@ -155,13 +191,15 @@ class RenderNoteHighlights extends RenderProxyBox {
     if (!attached || !hasSize || _hitRegions.isEmpty) return null;
     final local = globalToLocal(globalPosition);
     if (!(Offset.zero & size).inflate(8).contains(local)) return null;
+    ReaderNote? fallback;
     for (var i = _hitRegions.length - 1; i >= 0; i--) {
       final region = _hitRegions[i];
       if (region.rect.inflate(6).contains(local)) {
-        return region.note;
+        if (region.note.hasContent) return region.note;
+        fallback ??= region.note;
       }
     }
-    return null;
+    return fallback;
   }
 
   void _collectDescendantParagraphs(
@@ -183,12 +221,17 @@ class RenderNoteHighlights extends RenderProxyBox {
     _hitRegions.clear();
     final paragraphs = <RenderParagraph>[];
     if (child != null) _collectDescendantParagraphs(child!, paragraphs);
-    if (paragraphs.isEmpty || _spans.isEmpty) {
+    final flash = _searchFlash;
+    final flashAlpha = flash?.opacity.value ?? 0.0;
+    final hasActiveFlash = flash != null && flashAlpha > 0.01;
+    if (paragraphs.isEmpty || (_spans.isEmpty && !hasActiveFlash)) {
       super.paint(context, offset);
       return;
     }
 
+    final singleParagraph = paragraphs.length == 1;
     final items = <_ResolvedPaintItem>[];
+    final flashRects = <Rect>[];
     for (final paragraph in paragraphs) {
       if (!paragraph.hasSize) continue;
       final plainText = paragraph.text.toPlainText(
@@ -197,7 +240,11 @@ class RenderNoteHighlights extends RenderProxyBox {
       if (plainText.isEmpty) continue;
       final transform = paragraph.getTransformTo(this);
       for (final span in _spans) {
-        final range = _resolveOffsetRange(plainText, span);
+        final range = _resolveOffsetRange(
+          plainText,
+          span,
+          allowOffsetFallback: singleParagraph,
+        );
         if (range == null) continue;
         final boxes = paragraph.getBoxesForSelection(
           TextSelection(baseOffset: range.$1, extentOffset: range.$2),
@@ -214,6 +261,27 @@ class RenderNoteHighlights extends RenderProxyBox {
           _hitRegions.add(_HitRegion(span.note, rect));
         }
       }
+      if (hasActiveFlash) {
+        final range = _resolveSearchFlashRange(
+          plainText,
+          flash,
+          allowOffsetFallback: singleParagraph,
+        );
+        if (range != null) {
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: range.$1, extentOffset: range.$2),
+            boxHeightStyle: ui.BoxHeightStyle.tight,
+          );
+          if (boxes.isNotEmpty) {
+            flashRects.addAll(
+              _mergeLineBands([
+                for (final box in boxes)
+                  MatrixUtils.transformRect(transform, box.toRect()),
+              ]),
+            );
+          }
+        }
+      }
     }
 
     // 1. Background highlights sit underneath text ink.
@@ -221,9 +289,10 @@ class RenderNoteHighlights extends RenderProxyBox {
       if (item.note.style != NoteStyle.highlight) continue;
       final paint = Paint()..color = item.note.color.highlightFill(_isDarkTheme);
       for (final rect in item.rects) {
+        final r = rect.shift(offset);
         context.canvas.drawRRect(
           RRect.fromRectAndRadius(
-            rect.shift(offset).inflate(1.2),
+            Rect.fromLTRB(r.left - 2.0, r.top - 0.5, r.right + 2.0, r.bottom + 0.5),
             const Radius.circular(4),
           ),
           paint,
@@ -231,12 +300,50 @@ class RenderNoteHighlights extends RenderProxyBox {
       }
     }
 
+    // 1b. Ephemeral search-hit pulse pill behind text ink.
+    if (hasActiveFlash && flashRects.isNotEmpty) {
+      final fillAlpha = (_isDarkTheme ? 0.34 : 0.24) * flashAlpha;
+      final borderAlpha = (_isDarkTheme ? 0.75 : 0.62) * flashAlpha;
+      final fillPaint = Paint()..color = flash.color.withValues(alpha: fillAlpha);
+      final strokePaint = Paint()
+        ..color = flash.color.withValues(alpha: borderAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.25;
+      for (final rect in flashRects) {
+        final r = rect.shift(offset);
+        final rrect = RRect.fromRectAndRadius(
+          Rect.fromLTRB(r.left - 3.0, r.top - 1.5, r.right + 3.0, r.bottom + 1.5),
+          const Radius.circular(5),
+        );
+        context.canvas.drawRRect(rrect, fillPaint);
+        context.canvas.drawRRect(rrect, strokePaint);
+      }
+    }
+
     // 2. Render crisp typography above highlight fills.
     super.paint(context, offset);
 
     // 3. Render foreground underlines, waves, dashes, and written-note pips.
+    final maxSafeY = offset.dy + size.height - 1.2;
+    final drawnStrokes = <Rect>[];
     for (final item in items) {
       final swatch = item.note.color.swatchColor(_isDarkTheme);
+      double resolveStrokeY(Rect rect, double baseShift) {
+        var layer = 0;
+        for (final prev in drawnStrokes) {
+          if ((prev.bottom - rect.bottom).abs() < 4.0 &&
+              prev.left < rect.right &&
+              prev.right > rect.left) {
+            layer++;
+          }
+        }
+        drawnStrokes.add(rect);
+        return math.min(
+          maxSafeY,
+          rect.bottom + offset.dy + baseShift + math.min(layer, 2) * 2.2,
+        );
+      }
+
       switch (item.note.style) {
         case NoteStyle.highlight:
           break;
@@ -247,7 +354,7 @@ class RenderNoteHighlights extends RenderProxyBox {
             ..strokeCap = StrokeCap.round
             ..style = PaintingStyle.stroke;
           for (final rect in item.rects) {
-            final y = rect.bottom + offset.dy + 1.0;
+            final y = resolveStrokeY(rect, 0.8);
             context.canvas.drawLine(
               Offset(rect.left + offset.dx, y),
               Offset(rect.right + offset.dx, y),
@@ -261,7 +368,7 @@ class RenderNoteHighlights extends RenderProxyBox {
             ..strokeCap = StrokeCap.round
             ..style = PaintingStyle.stroke;
           for (final rect in item.rects) {
-            final y = rect.bottom + offset.dy + 1.0;
+            final y = resolveStrokeY(rect, 0.8);
             final startX = rect.left + offset.dx;
             final endX = rect.right + offset.dx;
             for (var x = startX; x < endX - 2; x += 8.5) {
@@ -279,7 +386,7 @@ class RenderNoteHighlights extends RenderProxyBox {
             ..strokeCap = StrokeCap.round
             ..style = PaintingStyle.stroke;
           for (final rect in item.rects) {
-            final y = rect.bottom + offset.dy + 1.2;
+            final y = math.min(maxSafeY - 1.5, resolveStrokeY(rect, 1.0));
             final startX = rect.left + offset.dx;
             final endX = rect.right + offset.dx;
             if (endX - startX < 3) continue;
@@ -310,7 +417,7 @@ class RenderNoteHighlights extends RenderProxyBox {
           offset.dx + 3.0,
           offset.dx + math.max(3.0, size.width - 3.0),
         );
-        final cy = last.bottom + 3.2;
+        final cy = math.min(offset.dy + size.height - 2.6, last.bottom + 2.4);
         context.canvas.drawCircle(
           Offset(cx, cy),
           2.4,
@@ -320,10 +427,28 @@ class RenderNoteHighlights extends RenderProxyBox {
     }
   }
 
+  static int _nearestOccurrence(String haystack, String needle, int target) {
+    var index = haystack.indexOf(needle);
+    if (index < 0) return -1;
+    var best = index;
+    var bestDist = (index - target).abs();
+    while (true) {
+      index = haystack.indexOf(needle, index + 1);
+      if (index < 0) break;
+      final dist = (index - target).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = index;
+      }
+    }
+    return best;
+  }
+
   static (int, int)? _resolveOffsetRange(
     String plainText,
-    ReaderNoteHighlightSpan span,
-  ) {
+    ReaderNoteHighlightSpan span, {
+    required bool allowOffsetFallback,
+  }) {
     final length = plainText.length;
     var start = span.startOffset.clamp(0, length);
     var end = span.endOffset.clamp(0, length);
@@ -338,7 +463,7 @@ class RenderNoteHighlights extends RenderProxyBox {
     }
 
     if (quote.isNotEmpty) {
-      final exact = plainText.indexOf(quote);
+      final exact = _nearestOccurrence(plainText, quote, span.startOffset);
       if (exact >= 0) {
         return (exact, math.min(length, exact + quote.length));
       }
@@ -346,15 +471,54 @@ class RenderNoteHighlights extends RenderProxyBox {
       if (condensedQuote.length >= 4) {
         final probeLen = math.min(14, condensedQuote.length);
         final anchor = condensedQuote.substring(0, probeLen);
-        final hit = plainText.indexOf(anchor);
+        final hit = _nearestOccurrence(plainText, anchor, span.startOffset);
         if (hit >= 0) {
           return (hit, math.min(length, hit + quote.length));
         }
       }
+      if (!allowOffsetFallback) return null;
     }
 
     if (end > start) return (start, end);
     return null;
+  }
+
+  static (int, int)? _resolveSearchFlashRange(
+    String plainText,
+    ReaderSearchFlashSpan flash, {
+    required bool allowOffsetFallback,
+  }) {
+    final length = plainText.length;
+    final start = flash.startOffset.clamp(0, length);
+    final end = flash.endOffset.clamp(0, length);
+    final query = flash.query.trim();
+    if (query.isNotEmpty) {
+      if (end > start) {
+        final slice = plainText.substring(start, end);
+        if (slice.toLowerCase() == query.toLowerCase()) {
+          return (start, end);
+        }
+      }
+      final foldedHaystack = plainText.toLowerCase();
+      final foldedNeedle = query.toLowerCase();
+      if (foldedHaystack.length == plainText.length) {
+        final hit = _nearestOccurrence(
+          foldedHaystack,
+          foldedNeedle,
+          flash.startOffset,
+        );
+        if (hit >= 0) {
+          return (hit, math.min(length, hit + foldedNeedle.length));
+        }
+      } else {
+        final hit = _nearestOccurrence(plainText, query, flash.startOffset);
+        if (hit >= 0) {
+          return (hit, math.min(length, hit + query.length));
+        }
+      }
+      if (!allowOffsetFallback) return null;
+    }
+    return end > start ? (start, end) : null;
   }
 
   static List<Rect> _mergeLineBands(List<Rect> rects) {
@@ -364,7 +528,6 @@ class RenderNoteHighlights extends RenderProxyBox {
     Rect? widest;
     var left = 0.0;
     var right = 0.0;
-    var bottom = 0.0;
     void flush() {
       final line = widest;
       if (line != null && right > left) {
@@ -374,10 +537,11 @@ class RenderNoteHighlights extends RenderProxyBox {
 
     for (final rect in sorted) {
       final line = widest;
-      if (line != null && rect.center.dy < bottom) {
+      if (line != null &&
+          (rect.center.dy - line.center.dy).abs() <
+              math.max(line.height, rect.height) * 0.55) {
         if (rect.left < left) left = rect.left;
         if (rect.right > right) right = rect.right;
-        if (rect.bottom > bottom) bottom = rect.bottom;
         if (rect.width > line.width) widest = rect;
         continue;
       }
@@ -385,7 +549,6 @@ class RenderNoteHighlights extends RenderProxyBox {
       widest = rect;
       left = rect.left;
       right = rect.right;
-      bottom = rect.bottom;
     }
     flush();
     return bands;

@@ -30,10 +30,24 @@ class _EpubStyleResolver {
     required Map<String, List<_CssRule>> rulesCache,
     required this.resolveImage,
     required this.resolveFontFamily,
-  }) : _rules = rulesCache.putIfAbsent(
-         cssText,
-         () => List<_CssRule>.unmodifiable(_parseCssRules(cssText)),
-       );
+  }) : _rules = _lookupOrParseCssRules(cssText, rulesCache);
+
+  static List<_CssRule> _lookupOrParseCssRules(
+    String cssText,
+    Map<String, List<_CssRule>> rulesCache,
+  ) {
+    final key = cssText.isEmpty
+        ? ''
+        : '${cssText.length}:${sha256.convert(utf8.encode(cssText))}';
+    final cached = rulesCache[key];
+    if (cached != null) return cached;
+    if (rulesCache.length >= 64) {
+      rulesCache.remove(rulesCache.keys.first);
+    }
+    final parsed = List<_CssRule>.unmodifiable(_parseCssRules(cssText));
+    rulesCache[key] = parsed;
+    return parsed;
+  }
 
   bool isHidden(Element element) {
     final display = propertyFor(element, 'display')?.toLowerCase();
@@ -99,6 +113,8 @@ class _EpubStyleResolver {
       underline = true;
     } else if (tag == 'small') {
       fontScale *= 0.85;
+    } else if (tag == 'sup' || tag == 'sub') {
+      fontScale *= 0.74;
     } else if (tag == 'big') {
       fontScale *= 1.15;
     }

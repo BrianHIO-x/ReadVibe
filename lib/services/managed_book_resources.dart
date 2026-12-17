@@ -94,7 +94,6 @@ class ManagedBookResources implements BookResourceStore {
     final temporary = File('${target.path}.tmp');
     if (await temporary.exists()) await temporary.delete();
     await source.copy(temporary.path);
-    if (await target.exists()) await target.delete();
     return temporary.rename(target.path);
   }
 

@@ -7,8 +7,11 @@ part of '../epub_parser.dart';
 /// entries that differ only by case are never guessed; an exact match still
 /// wins over them.
 class _ArchiveLookup {
-  _ArchiveLookup(Map<String, ArchiveFile> files)
-    : files = Map.unmodifiable(files) {
+  _ArchiveLookup(
+    Map<String, ArchiveFile> files, {
+    ArchiveExtractionBudget? budget,
+  }) : files = Map.unmodifiable(files),
+       budget = budget ?? ArchiveExtractionBudget() {
     void addUnique(Map<String, List<String>> map, String key, String value) {
       final bucket = map.putIfAbsent(key, () => <String>[]);
       if (!bucket.contains(value)) bucket.add(value);
@@ -34,6 +37,7 @@ class _ArchiveLookup {
   }
 
   final Map<String, ArchiveFile> files;
+  final ArchiveExtractionBudget budget;
   final Map<String, List<String>> _folded = <String, List<String>>{};
   final Map<String, List<String>> _decoded = <String, List<String>>{};
 
@@ -628,9 +632,20 @@ String _normalizeArchivePath(String value) {
   return normalized;
 }
 
-List<int> _bytesOf(ArchiveFile file) {
+List<int> _bytesOf(
+  ArchiveFile file, {
+  int maxBytes = 64 * 1024 * 1024,
+  ArchiveExtractionBudget? budget,
+}) {
   try {
-    return file.content;
+    final bytes = readBoundedArchiveBytes(
+      file,
+      maxBytes: maxBytes,
+      budget: budget,
+    );
+    return bytes;
+  } on FormatException {
+    rethrow;
   } on Object {
     throw FormatException('EPUB 条目已损坏：${file.name}');
   }

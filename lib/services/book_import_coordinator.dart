@@ -157,13 +157,18 @@ class BookImportCoordinator {
     try {
       return await importPdf(path, fileName, _storage);
     } on PdfPasswordRequiredException {
-      final password = await requestPassword();
-      if (password == null) return null;
-      try {
-        return await importPdf(path, fileName, _storage, password: password);
-      } on PdfPasswordRequiredException {
-        throw const FormatException('PDF 密码不正确');
+      for (var attempt = 0; attempt < 5; attempt++) {
+        final password = await requestPassword();
+        if (password == null) return null;
+        try {
+          return await importPdf(path, fileName, _storage, password: password);
+        } on PdfPasswordRequiredException {
+          if (attempt == 4) {
+            throw const FormatException('PDF 密码连续错误，请确认后重试');
+          }
+        }
       }
+      return null;
     }
   }
 }

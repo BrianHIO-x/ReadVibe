@@ -17,6 +17,7 @@ import '../repositories/reader_repositories.dart';
 import 'book_id.dart';
 import 'managed_book_resources.dart';
 import 'reader_preferences_store.dart';
+import 'resource_presence.dart';
 import 'storage/chapter_disk_store.dart';
 import 'storage/storage_usage_service.dart';
 import 'txt_parser.dart';
@@ -135,12 +136,12 @@ class StorageService
                   storedBook.chapters,
                   readableBook.chapters,
                 );
-          await saveBook(readableBook);
+          final savedBook = await saveBook(readableBook);
           final committedChapters = await _chapterStore.loadChapterDirectory(
             await _chapterStore.chapterDirectory(bookId),
           );
           readableBook = _bookWithStoredChapters(
-            readableBook.toJson(),
+            savedBook.toJson(),
             committedChapters,
           );
           if (remappedProgress != null) {
@@ -665,6 +666,8 @@ class StorageService
         await _chapterStore.deleteBookPayloads(id);
       }
       for (final removed in removedRecords) {
+        forgetImportedResource(removed['coverImagePath'] as String?);
+        forgetImportedResource(removed['sourcePath'] as String?);
         await _resources.deleteSource(removed['sourcePath']);
       }
     });
@@ -749,7 +752,7 @@ class StorageService
           await candidate.readAsString(encoding: utf8),
         );
         if (decoded is List) return decoded;
-        return null;
+        continue;
       } on Object {
         // Fall through to the backup, then to the legacy preference key.
       }

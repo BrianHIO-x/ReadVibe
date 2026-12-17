@@ -7,6 +7,7 @@ import '../repositories/reader_repositories.dart';
 import '../services/system_text_action_service.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_sheet.dart';
 import 'app_switch.dart';
 import 'app_toast.dart';
 import 'font_settings_section.dart';
@@ -99,13 +100,21 @@ class GlobalSettingsSheet extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.xl),
+            const SizedBox(height: AppSpacing.sm),
+            Divider(height: 1, color: colors.border),
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.only(
-                  bottom: AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                ),
-                child: Column(
+              child: AppScrollEdgeFade(
+                color: colors.headerBg,
+                fadeTop: true,
+                fadeBottom: true,
+                topHeight: 16,
+                bottomHeight: 16,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.only(
+                    top: AppSpacing.md,
+                    bottom: AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
@@ -366,6 +375,7 @@ class GlobalSettingsSheet extends StatelessWidget {
                   ],
                 ),
               ),
+              ),
             ),
           ],
         ),
@@ -442,12 +452,14 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
     if (!mounted) return;
     if (failed) {
       AppToast.error(context, '清理缓存失败，请稍后重试', colors: widget.colors);
-    } else {
+    } else if (freed > 0) {
       AppToast.success(
         context,
-        freed > 0 ? '已释放 ${formatStorageBytes(freed)} 缓存' : '没有可清理的缓存',
+        '已释放 ${formatStorageBytes(freed)} 缓存',
         colors: widget.colors,
       );
+    } else {
+      AppToast.info(context, '没有可清理的缓存', colors: widget.colors);
     }
     await _measure();
   }

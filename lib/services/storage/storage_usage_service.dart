@@ -67,6 +67,7 @@ class StorageUsageService {
     return <String>[
       p.join(temporary.path, 'readvibe_pdf_pages'),
       p.join(temporary.path, 'readvibe_pdf_ocr'),
+      p.join(temporary.path, 'readvibe_pdf_temp'),
       p.join(temporary.path, 'readvibe_updates'),
       p.join(temporary.path, 'readvibe_picked_fonts'),
       p.join(temporary.path, 'readvibe_backup_import'),
@@ -245,6 +246,9 @@ class StorageUsageService {
     try {
       final temporary = await getTemporaryDirectory();
       for (final dirName in const <String>[
+        'readvibe_pdf_temp',
+        'readvibe_backup_import',
+        'readvibe_picked_fonts',
         'readvibe_vault_staging',
         'readvibe_picked',
         'readvibe_incoming',
@@ -291,16 +295,53 @@ List<int> _measureDirectories(List<String> paths) => <int>[
 Future<List<int>> _measureDirectoriesInIsolate(List<String> paths) =>
     Isolate.run(() => _measureDirectories(paths));
 
+const _kActiveStagingDirNames = <String>{
+  'readvibe_updates',
+  'readvibe_picked_fonts',
+  'readvibe_backup_import',
+  'readvibe_vault_staging',
+  'readvibe_picked',
+  'readvibe_incoming',
+  'readvibe_exports',
+};
+
 Future<int> _clearCachesInIsolate(List<String> caches) => Isolate.run(() {
   var freed = 0;
+  final activeCutoff = DateTime.now().subtract(const Duration(minutes: 10));
   for (final path in caches) {
     final directory = Directory(path);
     if (!directory.existsSync()) continue;
-    freed += _measureDirectory(directory);
+    final dirName = p.basename(path);
+    if (_kActiveStagingDirNames.contains(dirName)) {
+      // Preserve freshly written staging entries (e.g., an in-flight sync,
+      // import, or update download) while reclaiming older temp artifacts.
+      try {
+        for (final entity in directory.listSync(followLinks: false)) {
+          try {
+            final stat = entity.statSync();
+            if (stat.modified.isAfter(activeCutoff)) continue;
+            final bytes = entity is File
+                ? stat.size
+                : (entity is Directory ? _measureDirectory(entity) : 0);
+            entity.deleteSync(recursive: true);
+            freed += bytes;
+          } on FileSystemException {
+            // Skip files currently held open.
+          }
+        }
+      } on FileSystemException {
+        // Unreadable staging dir is skipped cleanly.
+      }
+      continue;
+    }
+    final before = _measureDirectory(directory);
     try {
       directory.deleteSync(recursive: true);
+      freed += before;
     } on FileSystemException {
-      // A file the platform still holds open is retried by a later sweep.
+      // Some files may still be open; count only what was actually removed.
+      final after = directory.existsSync() ? _measureDirectory(directory) : 0;
+      if (before > after) freed += before - after;
     }
   }
   return freed;

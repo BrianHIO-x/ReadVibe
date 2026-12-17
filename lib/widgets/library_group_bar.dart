@@ -346,11 +346,12 @@ class _ShelfGroupManagerSheetState extends State<_ShelfGroupManagerSheet> {
                 title: widget.private ? '管理隐私分组' : '管理书架分组',
                 subtitle: '普通书架与隐私书架的分组相互隔离，每本书最多加入 12 个分组',
               ),
+              Divider(height: 1, color: widget.colors.border),
               Flexible(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     AppSpacing.xl,
-                    0,
+                    AppSpacing.md,
                     AppSpacing.xl,
                     bottomPad,
                   ),
@@ -404,9 +405,15 @@ class _ShelfGroupManagerSheetState extends State<_ShelfGroupManagerSheet> {
                       )
                     else
                       Flexible(
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: _groups.length,
+                        child: AppScrollEdgeFade(
+                          color: widget.colors.headerBg,
+                          fadeTop: true,
+                          fadeBottom: true,
+                          topHeight: 12,
+                          bottomHeight: 12,
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: _groups.length,
                           separatorBuilder: (_, _) =>
                               Divider(height: 1, color: widget.colors.border),
                           itemBuilder: (context, index) {
@@ -449,6 +456,7 @@ class _ShelfGroupManagerSheetState extends State<_ShelfGroupManagerSheet> {
                               ),
                             );
                           },
+                        ),
                         ),
                       ),
                   ],
@@ -565,13 +573,14 @@ class _AssignBookGroupsSheetState extends State<_AssignBookGroupsSheet> {
       return;
     }
     final name = normalized.first;
+    final alreadyExists = _groups.contains(name);
+    if (!alreadyExists && _groups.length >= 64) {
+      AppToast.error(context, '最多支持 64 个自定义分组', colors: widget.colors);
+      return;
+    }
     _newGroupController.clear();
     setState(() {
-      if (!_groups.contains(name)) {
-        if (_groups.length >= 64) {
-          AppToast.error(context, '最多支持 64 个自定义分组', colors: widget.colors);
-          return;
-        }
+      if (!alreadyExists) {
         _groups.add(name);
       }
       _checks[name] = true;
@@ -639,13 +648,14 @@ class _AssignBookGroupsSheetState extends State<_AssignBookGroupsSheet> {
                     : '设置分组 · ${widget.targets.first.title}',
                 subtitle: _isBatch ? '半选状态将保留每本书原有的分组归属' : null,
               ),
+              Divider(height: 1, color: widget.colors.border),
               Flexible(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     AppSpacing.xl,
-                    0,
+                    AppSpacing.md,
                     AppSpacing.xl,
-                    bottomPad,
+                    0,
                   ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -697,49 +707,64 @@ class _AssignBookGroupsSheetState extends State<_AssignBookGroupsSheet> {
                       )
                     else
                       Flexible(
-                        child: ListView(
-                          shrinkWrap: true,
-                          children: [
-                            for (final group in _groups)
-                              CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                tristate: _isBatch,
-                                value: _checks[group],
-                                activeColor: widget.colors.accent,
-                                title: Text(
-                                  group,
-                                  style: TextStyle(color: widget.colors.text),
+                        child: AppScrollEdgeFade(
+                          color: widget.colors.headerBg,
+                          fadeTop: true,
+                          fadeBottom: true,
+                          topHeight: 12,
+                          bottomHeight: 12,
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final group in _groups)
+                                CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  tristate: _isBatch,
+                                  value: _checks[group],
+                                  activeColor: widget.colors.accent,
+                                  title: Text(
+                                    group,
+                                    style: TextStyle(color: widget.colors.text),
+                                  ),
+                                  onChanged: _saving
+                                      ? null
+                                      : (next) {
+                                          setState(() {
+                                            if (!_isBatch) {
+                                              _checks[group] = next ?? false;
+                                            } else {
+                                              final cur = _checks[group];
+                                              _checks[group] = cur == null
+                                                  ? true
+                                                  : cur
+                                                  ? false
+                                                  : true;
+                                            }
+                                          });
+                                        },
                                 ),
-                                onChanged: _saving
-                                    ? null
-                                    : (next) {
-                                        setState(() {
-                                          if (!_isBatch) {
-                                            _checks[group] = next ?? false;
-                                          } else {
-                                            final cur = _checks[group];
-                                            _checks[group] = cur == null
-                                                ? true
-                                                : cur
-                                                ? false
-                                                : true;
-                                          }
-                                        });
-                                      },
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    const SizedBox(height: AppSpacing.md),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: _saving ? null : _save,
-                        child: Text(_saving ? '保存中…' : '保存'),
-                      ),
-                    ),
                   ],
+                ),
+              ),
+            ),
+            Divider(height: 1, color: widget.colors.border),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                AppSpacing.sm,
+                AppSpacing.xl,
+                bottomPad,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _saving ? null : _save,
+                  child: Text(_saving ? '保存中…' : '保存'),
                 ),
               ),
             ),

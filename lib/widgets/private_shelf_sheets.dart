@@ -398,7 +398,14 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
       await _completeCreation(pin);
       return;
     }
-    final check = await widget.lock.verifyPin(pin);
+    final PinCheck check;
+    try {
+      check = await widget.lock.verifyPin(pin);
+    } on Object catch (error) {
+      debugPrint('Failed to verify private shelf PIN: $error');
+      _reject('验证失败，请稍后重试');
+      return;
+    }
     if (!mounted) return;
     if (check.accepted) {
       await _playSuccessWave('验证通过');
@@ -580,7 +587,9 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
               ),
               child: Text(
                 _statusText,
-                key: ValueKey<String>('$_statusText-$_error-$_success'),
+                key: ValueKey<String>(
+                  _locked ? 'locked' : '$_statusText-$_error-$_success',
+                ),
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -1011,15 +1020,15 @@ class _PrivateShelfSettingsSheetState
     final colors = widget.colors;
     final danger = AppOverlayTheme.danger(colors);
     final enabled = _config.biometrics;
-    return AppSheetSurface(
-      colors: colors,
-      child: SafeArea(
-        top: false,
-        bottom: false,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.only(
-            bottom: AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
-          ),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
+      child: AppSheetSurface(
+        colors: colors,
+        child: SafeArea(
+          top: false,
+          bottom: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1028,14 +1037,30 @@ class _PrivateShelfSettingsSheetState
                 title: widget.justCreated ? '隐私书架已开启' : '隐私书架设置',
                 subtitle: '除了 6 位数字密码，还可以开启指纹或人脸验证。',
               ),
-              const Divider(),
-              if (!_loaded)
-                const Padding(
-                  padding: EdgeInsets.all(AppSpacing.xl),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else
-                Padding(
+              Divider(height: 1, color: colors.border),
+              Flexible(
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  topHeight: 14,
+                  bottomHeight: 14,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.only(
+                      top: AppSpacing.xs,
+                      bottom: AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!_loaded)
+                          const Padding(
+                            padding: EdgeInsets.all(AppSpacing.xl),
+                            child: Center(child: CircularProgressIndicator()),
+                          )
+                        else
+                          Padding(
                   padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1154,6 +1179,11 @@ class _PrivateShelfSettingsSheetState
                     ],
                   ),
                 ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),

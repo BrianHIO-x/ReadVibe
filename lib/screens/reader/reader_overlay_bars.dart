@@ -173,25 +173,41 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
   }) {
     if (edge <= visible.top || edge >= visible.bottom) return 0;
     final position = paragraph.getPositionForOffset(Offset(0, edge - top));
-    final length = paragraph.text
-        .toPlainText(includeSemanticsLabels: false)
-        .length;
+    final plain = paragraph.text.toPlainText(includeSemanticsLabels: false);
+    final length = plain.length;
+    if (length == 0) return 0;
+    final maxOverhang =
+        _resolvedSimulationOrNaturalLineExtent(
+          _settings,
+          _settings.readingMode,
+        ) *
+        1.5;
     // Simulation pages force every line onto the strut; the spacing styles
     // would shrink those boxes to the glyphs and miss the leading.
     final boxHeightStyle = paragraph.strutStyle?.forceStrutHeight == true
         ? ui.BoxHeightStyle.strut
         : ui.BoxHeightStyle.includeLineSpacingMiddle;
-    for (final start in [position.offset, position.offset - 1]) {
-      if (start < 0 || start >= length) continue;
+    for (final rawStart in [position.offset, position.offset - 1]) {
+      if (rawStart < 0 || rawStart >= length) continue;
+      var start = rawStart;
+      var end = start + 1;
+      final unit = plain.codeUnitAt(start);
+      // Keep UTF-16 surrogate pairs intact so emoji/CJK Extension B don't split.
+      if (unit >= 0xDC00 && unit <= 0xDFFF && start > 0) {
+        start--;
+      } else if (unit >= 0xD800 && unit <= 0xDBFF && end < length) {
+        end++;
+      }
       final boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: start, extentOffset: start + 1),
+        TextSelection(baseOffset: start, extentOffset: end),
         boxHeightStyle: boxHeightStyle,
       );
       for (final box in boxes) {
         final lineTop = math.max(box.top + top, visible.top);
         final lineBottom = math.min(box.bottom + top, visible.bottom);
         if (lineTop < edge - 0.5 && edge + 0.5 < lineBottom) {
-          return below ? lineBottom - edge : edge - lineTop;
+          final overhang = below ? lineBottom - edge : edge - lineTop;
+          return overhang.clamp(0.0, maxOverhang).toDouble();
         }
       }
     }

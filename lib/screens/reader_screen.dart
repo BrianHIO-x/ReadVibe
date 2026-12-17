@@ -32,6 +32,7 @@ import '../services/book_search_service.dart';
 import '../services/motion_service.dart';
 import '../services/storage_service.dart';
 import '../services/storage/chapter_disk_store.dart' show LazyChapter;
+import '../widgets/app_dialog.dart';
 import '../widgets/app_micro_interactions.dart';
 import '../widgets/app_scrub_slider.dart';
 import '../widgets/app_toast.dart';
@@ -91,7 +92,7 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   static const _paragraphIndent = '　　';
   static const _readingTapSlop = 18.0;
   static const _readingTapTimeout = Duration(milliseconds: 600);
@@ -149,6 +150,17 @@ class _ReaderScreenState extends State<ReaderScreen>
   Offset? _readingTapOrigin;
   Duration? _readingTapStartedAt;
   bool _readingTapMoved = false;
+  bool _readingTapStartedWithSelection = false;
+  ({
+    int chapterIndex,
+    int paragraphIndex,
+    int startOffset,
+    int endOffset,
+    String query,
+  })? _searchFlashTarget;
+  late final AnimationController _searchFlashController;
+  final ValueNotifier<double> _searchFlashOpacity = ValueNotifier<double>(0.0);
+  Timer? _searchFlashHoldTimer;
   int? _simulationTurnPointer;
   Offset? _simulationTurnOrigin;
   Offset? _simulationTurnLastPosition;
@@ -237,6 +249,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   final ReaderLayoutCache _layoutCache = ReaderLayoutCache();
   double _readerViewportWidth = 0;
   double _readerViewportHeight = 0;
+  double _readerDevicePixelRatio = 2.0;
   EdgeInsets _readerViewPadding = EdgeInsets.zero;
   TextScaler _readerTextScaler = TextScaler.noScaling;
 
@@ -250,7 +263,53 @@ class _ReaderScreenState extends State<ReaderScreen>
       maxImageHeight: activeHeight > 0
           ? math.max(200.0, activeHeight - 80.0)
           : 560.0,
+      devicePixelRatio: _readerDevicePixelRatio,
       locale: _readerLocale,
+    );
+  }
+
+  void _triggerSearchFlash({
+    required int chapterIndex,
+    required int paragraphIndex,
+    required int startOffset,
+    required int endOffset,
+    required String query,
+  }) {
+    _searchFlashHoldTimer?.cancel();
+    _searchFlashController.stop();
+    setState(() {
+      _searchFlashTarget = (
+        chapterIndex: chapterIndex,
+        paragraphIndex: paragraphIndex,
+        startOffset: startOffset,
+        endOffset: endOffset,
+        query: query,
+      );
+    });
+    _searchFlashOpacity.value = 1.0;
+    _searchFlashHoldTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      _searchFlashController.reverse(from: 1.0);
+    });
+  }
+
+  ReaderSearchFlashSpan? _searchFlashForParagraph(
+    int chapterIndex,
+    int paragraphIndex,
+    ReaderThemeColors colors,
+  ) {
+    final target = _searchFlashTarget;
+    if (target == null ||
+        target.chapterIndex != chapterIndex ||
+        target.paragraphIndex != paragraphIndex) {
+      return null;
+    }
+    return ReaderSearchFlashSpan(
+      startOffset: target.startOffset,
+      endOffset: target.endOffset,
+      query: target.query,
+      color: colors.accent,
+      opacity: _searchFlashOpacity,
     );
   }
 
@@ -348,6 +407,21 @@ class _ReaderScreenState extends State<ReaderScreen>
     MotionService.holdFor(AppMotion.bookOpen);
     _pageDragOffsetNotifier.addListener(_holdPageMotion);
     MotionService.powerSaveMode.addListener(_handlePowerSaveModeChanged);
+    _searchFlashController =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 1100),
+        )..addListener(() {
+          _searchFlashOpacity.value = Curves.easeOutCubic.transform(
+            _searchFlashController.value,
+          );
+        })..addStatusListener((status) {
+          if (status == AnimationStatus.dismissed &&
+              _searchFlashTarget != null &&
+              mounted) {
+            setState(() => _searchFlashTarget = null);
+          }
+        });
     _pageTurnController =
         AnimationController(vsync: this, duration: AppMotion.pageTurn)
           ..addListener(() {
@@ -582,6 +656,29 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Future<void> _deleteDamagedBook() async {
+    final colors = AppTheme.getReaderTheme(
+      _settings.theme,
+      systemBrightness: MediaQuery.platformBrightnessOf(context),
+    );
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      colors: colors,
+      builder: (dialogContext) => AppDialog(
+        title: const Text('删除损坏书籍？'),
+        content: Text('确定从书架中移除「${_book.title}」吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          AppDestructiveButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     await _storage.deleteBook(_book.id);
     if (mounted) Navigator.of(context).pop();
   }
@@ -803,6 +900,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       );
       _scrollController.jumpTo(offset);
       _clearPendingScrollRestore(serial);
+      if (_showOverlay) _scheduleChromeAlignment();
       if (_currentProgress != null) {
         _currentProgress = _currentProgress!.recordPosition(
           _chapterIndex,
@@ -962,6 +1060,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         _scrollController.jumpTo(target);
       }
       _refreshContinuousMetrics(updateActiveChapter: false);
+      if (_showOverlay) _scheduleChromeAlignment();
       final snapshot = _continuousSnapshotForChapter(_chapterIndex);
       _recordCurrentChapterPosition(snapshot);
       _prefetchChapters([
@@ -1112,7 +1211,11 @@ class _ReaderScreenState extends State<ReaderScreen>
         _pendingContinuousProgress != null) {
       return;
     }
-    final probeOffset = _scrollController.offset <= 0.5
+    final firstChapterStart = _continuousChapterStarts[0];
+    final atBookTop =
+        firstChapterStart != null &&
+        _scrollController.offset <= firstChapterStart + 0.5;
+    final probeOffset = atBookTop
         ? _scrollController.offset + 0.5
         : _scrollController.offset +
               _visualTopInsetForMode(ReaderReadingMode.continuous) +
@@ -1243,6 +1346,11 @@ class _ReaderScreenState extends State<ReaderScreen>
     _saveTimer?.cancel();
     _settingsApplyTimer?.cancel();
     _reloadingGuardTimer?.cancel();
+    _searchFlashHoldTimer?.cancel();
+    _searchFlashController.dispose();
+    _searchFlashOpacity.dispose();
+    clearJustifiedTextCache();
+    AppToast.hideCurrent();
     if (!_closingReader) unawaited(_saveProgress());
     _discardPageTurnSnapshot();
     _discardReversePageTurnSnapshot();
@@ -1720,6 +1828,16 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
   }
 
+  double _standaloneTitleFontSize(ReaderSettings settings) =>
+      (settings.fontSize * 1.2).clamp(20.0, 28.0).toDouble();
+
+  double _standaloneTitleLineStep(ReaderSettings settings, double lineExtent) {
+    final titleSize = _standaloneTitleFontSize(settings);
+    if (lineExtent <= 0) return titleSize * 1.5;
+    if (lineExtent >= titleSize * 1.15) return lineExtent;
+    return ((titleSize * 1.25) / lineExtent).ceil() * lineExtent;
+  }
+
   double _bodyStartOffset(
     Chapter chapter, {
     required ReaderSettings settings,
@@ -1739,17 +1857,19 @@ class _ReaderScreenState extends State<ReaderScreen>
             : AppSpacing.xxl,
     };
     if (_epubLayout.hasEmbeddedHeading(chapter)) return topPadding;
+    final titleFontSize = _standaloneTitleFontSize(settings);
+    final titleLineStep = _standaloneTitleLineStep(settings, lineExtent);
     final titleStyle = TextStyle(
       fontFamily: settings.effectiveFontFamily,
-      fontSize: 20,
+      fontSize: titleFontSize,
       fontWeight: FontWeight.w600,
-      height: simulation ? lineExtent / 20 : 1.5,
+      height: simulation ? titleLineStep / titleFontSize : 1.5,
     );
     final titleStrut = simulation
         ? StrutStyle(
             fontFamily: settings.effectiveFontFamily,
-            fontSize: 20,
-            height: lineExtent / 20,
+            fontSize: titleFontSize,
+            height: titleLineStep / titleFontSize,
             fontWeight: FontWeight.w600,
             forceStrutHeight: true,
           )
@@ -2149,6 +2269,7 @@ class _ReaderScreenState extends State<ReaderScreen>
 
     final fontFamily = _settings.effectiveFontFamily;
     _readerLocale = Localizations.maybeLocaleOf(context);
+    _readerDevicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final viewPadding = MediaQuery.viewPaddingOf(context);
     final contentInsets = _windowController.contentInsets(viewPadding);
     final chromeInsets = _windowController.chromeInsets(viewPadding);

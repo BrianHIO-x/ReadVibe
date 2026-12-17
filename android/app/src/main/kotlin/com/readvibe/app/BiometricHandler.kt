@@ -95,6 +95,10 @@ class BiometricHandler(private val activity: Activity, messenger: BinaryMessenge
             result.success(mapOf("outcome" to "unavailable"))
             return
         }
+        if (activity.isFinishing || activity.isDestroyed) {
+            result.success(mapOf("outcome" to "cancelled"))
+            return
+        }
         if (pending != null) {
             result.success(mapOf("outcome" to "busy"))
             return
@@ -135,6 +139,8 @@ class BiometricHandler(private val activity: Activity, messenger: BinaryMessenge
                             BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
                             BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT -> "lockout"
                             BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS -> "notEnrolled"
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT -> "unavailable"
                             else -> "error"
                         }
                         finish(mapOf("outcome" to outcome, "message" to errString.toString()))

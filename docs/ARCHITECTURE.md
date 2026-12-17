@@ -97,7 +97,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `BackgroundTaskRunner.kt` | 通用后台任务边界。把工作提交到 worker 执行器、把成功与异常回传到 UI 执行器，支持 isActive 开关在销毁后抑制排队任务与迟到回调。 |
 | `PdfChannelHandler.kt` | PDF 通道适配层。解析方法调用为不可变 `PdfRequest`，按操作类型分发到渲染或分析两个单线程池，`InvalidPasswordException` 统一映射为 `PDF_PASSWORD_REQUIRED` 错误码；自身不含文档逻辑。 |
 | `PdfRequest.kt` | PDF 通道的类型定义。`PdfOperation` 枚举标注每个方法是否为分析类、是否修改文档（含 `PAGE_TEXT` 单页文字层提取）；`PdfRequest` 为纯数据载体，可安全跨线程传递。 |
-| `PdfDocumentEngine.kt` | PDF 文档引擎（核心）。持有 PDFBox 与 Android PdfRenderer 双会话缓存、读写锁与懒加载 ML Kit 中文识别器；实现页数、页面渲染为图片、全文搜索、单页文字层提取、大纲、批注读取、密码校验、解锁、批注回写、逐页 OCR 与缓存清理。完全不依赖 Activity 与 Flutter 通道。 |
+| `PdfDocumentEngine.kt` | PDF 文档引擎（核心）。持有 PDFBox 与 Android PdfRenderer 双会话缓存、读写锁与无锁懒加载 ML Kit 中文识别器；实现页数、LIFO 优先级页面渲染（按纵横比限制高度并缓存签名键）、高分局部区域切片渲染（`renderPageRegion`）、可协作取消的全文搜索、单页文字层提取、保留父级标题的大纲读取、批注读取、密码校验、解锁、逐页 OCR（带 32MB 位图上限）、句柄关闭与缓存清理。完全不依赖 Activity 与 Flutter 通道。 |
 
 
 ## android/app/src/main/res/
@@ -198,7 +198,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `library_backup_service.dart` | 本地 `.zip` 备份（schema v2，含富文本笔记迁移与合并）与非破坏性合并恢复服务。结合 `archive_safety.dart` 执行路径穿越与解压预算保护，绝不导出或覆盖隐私锁密码配置。 |
 | `data_safety_vault_service.dart` | 防卸载双模式本地守护目录服务。经 `StorageVaultChannel` 以 SAF（`bindFolder`）或高级直选目录（`bindDirectFolder`）绑定外部目录（`ReadVibe_Vault/`），带去抖后台自动增量同步、指纹比对按需上传 `.rvbook`/字体、空间配额与 256 MB 设备可用余量拦截、孤立与隐私关闭即时清理、校验修复及一键解绑/清空/合并恢复。 |
 | `storage_vault_channel.dart` | 原生 `com.readvibe.app/storage_vault` 通道的强类型 Dart 封装（SAF 与直连目录授权/绑定、所有文件权限检查与跳转、本地目录浏览与新建、`ReadVibe_Vault` 已有备份探测、磁盘空间、文件枚举、分块流式读写、删除与彻底清空；含 `VaultAllFilesStatus`、`LocalDirectoryItem`、`LocalDirectoryListing` 等模型）。 |
-| `archive_safety.dart` | 归档解包安全助手。统一校验条目路径穿越、符号链接与解压条目/大小总预算，供 `.zip` 备份与守护 `.rvbook` 共同使用。 |
+| `archive_safety.dart` | 归档解包安全助手。提供 `BoundedArchiveFileOutput` 与 `readBoundedArchiveBytes` 在流式解压期间实时拦截 ZIP 炸弹与超额载荷，并统一校验路径穿越、符号链接与解压条目/大小总预算，供 `.zip` 备份与守护 `.rvbook` 共同使用。 |
 | `reading_session_store.dart` | 阅读会话状态持久化。记录最近活跃表面（`library` / `reader` / `privateShelf` / `privateReader`）及书籍 ID，供冷启动直达原阅读界面或拉起隐私锁门控恢复。 |
 | `motion_service.dart` | 动效的显示与电源提示。任何运动的部件在运动期间持有一个理由，至少有一个理由时请求最高刷新率，最后一个理由释放 0.6 秒后撤回请求；理由 1.5 秒内未续期即自动过期，到期时间按单调时钟计算，系统改时间也不会让请求滞留。`handleScroll` 处理全应用的滚动通知，`powerSaveMode` 对外提供系统省电模式状态。原生对应 `MotionHandler.kt`。 |
 | `frame_activity_log.dart` | profile 构建的帧数日志。每 10 秒输出一次这段时间绘制的帧数与最慢的构建、光栅耗时，画面静止时没有输出；release 与 debug 构建不启动。 |
@@ -251,7 +251,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 |---|---|
 | `app_toast.dart` | 全局悬浮灵动胶囊轻提示（`AppToast`）。基于根 `OverlayEntry` + `RepaintBoundary` 纯合成层驱动（零毛玻璃与零底层重绘），按正文长度自适应紧凑胶囊/圆角卡宽度，底色、微光渐变、描边、文字、柔和阴影与语义徽标完整跟随当前书籍/页面主题（浅色、暖色、深色、纯黑）；支持 `SpringSimulation` 弹簧上浮、连续触发时的原地宽幅形变（`AnimatedSize` + 微弹不闪烁）、错误态水平阻尼微震、可选行内操作胶囊（如删除书签/笔记后的「撤销」与底部细线倒计时条）、语义色徽标/高亮色珠/加载指示与下滑轻触关闭，并始终浮于面板和对话框之上且不拦截外部操作。 |
 | `app_dialog.dart` | 应用统一对话框。`showAppDialog` 捕获主题上下文并控制入场/退场时长与遮罩透明度，`_AppDialogRoute` 以 `AppSpringCurve.bouncy` 弹性曲线从 91% 尺寸微浮居中到达并快速利落退场；`AppDialog` 规范内边距与最大宽度；`AppDestructiveButton` 以错误色呈现破坏性操作（填充或描边两态）。 |
-| `app_sheet.dart` | 应用统一全沉浸底部面板。`showAppSheet` 通过轻量 `ModalBottomSheetRoute` 承载可滚动面板（无毛玻璃模糊，保留背景正文可见与低开销）并补齐 `sheetCurve` 入场与翻转退场；`AppSheetSurface` 保持 28dp 顶部圆角、纸面直达屏幕底部全沉浸、切换主题时背景/边线平滑过渡及平滑 `AnimatedSize` 高度形变；`AppActionSheet` 菜单项接入轻量交错入场与按压弹性缩放；`AppSheetDragHandle` 融入 `AppSheetHeader` 或各无顶栏滚动区顶部。 |
+| `app_sheet.dart` | 应用统一全沉浸底部面板。`showAppSheet` 通过轻量 `ModalBottomSheetRoute` 承载可滚动面板（无毛玻璃模糊，保留背景正文可见与低开销）并补齐 `sheetCurve` 入场与翻转退场；`AppSheetSurface` 使用 `_SheetTopRimPainter` 绘制 28dp 顶圆角细高光边线并在底色内包裹透明 `Material` 保护子级 `ListTile` 交互态，保持纸面直达屏幕底部全沉浸与平滑 `AnimatedSize` 高度形变；新增零 `saveLayer` 渐变组件 `AppScrollEdgeFade` 消除滚动区顶底硬切；`AppActionSheet` 采用固定顶栏+可滚动列表与按压弹性反馈。 |
 | `app_popup_menu.dart` | 主题化弹簧锚点弹出菜单。`AppPopupMenuButton` 通过自定义 `_AppPopoverMenuRoute` 替换原生线性裁剪 `showMenu`，沿锚点角落执行 `0.90 → 1.0` 弹簧缩放与微幅位移动画、菜单项交错呈现、行按压弹性反馈及触觉刻度；可选的 `menuRightInset` 把菜单右缘钉在距屏幕右边固定距离处以对齐内容列。 |
 | `app_micro_interactions.dart` | 通用高频微交互原语集合。包含方向感知弹簧滚动数字/读数 `AnimatedRollingText` / `AnimatedRollingNumber`、自绘笔触勾线弹簧徽标 `AnimatedCheckBadge`、`复制 → ✓ 已复制` 原地形变按钮 `AppCopyMorphButton` / `AppCopyMorphIconButton`、弹簧状态图标 `AnimatedPopIcon`、单次交错入场 `StaggeredEntrance` 及高度+渐显+位移组合显现容器 `AppReveal`。 |
 | `app_scrub_slider.dart` | 指尖跟手弹性进度滑轨（`AppScrubSlider`）。静止时为纤细 4dp 轨道与圆钮，触碰首帧即以弹簧物理展开轨厚与圆钮，并在指尖正上方经 `CompositedTransformFollower` 弹出视口边界钳制的悬浮实时读数胶囊（滚动数字 + 章节名/进度百分比）与离散刻度轻触感；用于文字阅读页底部章节快拖与 PDF 底部页码快拖。 |
@@ -292,7 +292,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `library_screen.dart` | 书架页视图协调核心。委托 `PrivateShelfController`、`LibraryUpdateController` 与 `LibrarySelectionController`、`DataSafetyVaultService` 与 `ReadingSessionStore` 管理冷启动阅读恢复、防卸载自动增量同步、隐私锁与窗口安全、更新检查及多选批量操作，并承担外部来书串行接收与响应式书架布局。 |
 | `library_notes_screen.dart` | 跨书笔记总览页。按 `privateMode` 严格隔离普通“读书笔记”与“隐私笔记本”，提供统计看板、多维筛选、全文搜索、金句卡片生成与原书精准跳转。 |
 | `reader_screen.dart` | 文字阅读页库入口与核心状态（通过 `part` 拆分为 `lib/screens/reader/` 下的四个专职子文件），打开隐私书籍（`book.isPrivate`）时经 `ReaderWindowController.setSecure` 同步启用 `FLAG_SECURE`。承担冷启动/跨书笔记锚点恢复、正文划线集合渲染与点按响应、自定义选区工具栏与全部既有排版/翻页控制。 |
-| `pdf_reader_screen.dart` | PDF 阅读页。同步按 `book.isPrivate` 调用 `ReaderWindowController.setSecure`（并用其 `setKeepScreenOn` 取代 `wakelock_plus`）；先加载本地进度、书签、笔记与显示主题并即刻渲染首屏与预热邻页，再后台静默合并 PDF 内嵌批注，图像解码完成时主动唤醒帧刷新；`PageView` 翻页配双指缩放、进度滑杆、跨页直跳、书签笔记列表、大纲、双通道搜索（文本层或逐页 OCR）、本页文字面板、显示主题切换、缓存清理主动驱逐 `FileImage` 与源文件丢失兜底删除；渲染任务按 `页:宽度` 去重并限在途 18 个。 |
+| `pdf_reader_screen.dart` | PDF 阅读页。同步按 `book.isPrivate` 调用 `ReaderWindowController.setSecure` 与 `setKeepScreenOn` 并接入 `chromeInsets`/`contentInsets` 安全区；加载进度、书签、笔记、显示主题与应用主题后即刻渲染首屏与预热邻页；支持双指缩放与双击 2.5× 弹性缩放并去抖触发原生 `renderPageRegion` 高分局部重绘，提供原始色彩/暖纸/色相保留智能深色/纯黑 OLED 四档主题、两行宽松底栏、立即展开的本页文字与内联重 OCR、撤销提示条、缓存自愈以及退出时驱逐 `ImageCache`、取消搜索并关闭原生句柄。 |
 
 ### lib/screens/reader/
 

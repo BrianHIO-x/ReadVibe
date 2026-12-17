@@ -14,6 +14,7 @@ import '../models/reader_note.dart';
 import '../models/reader_settings.dart';
 import 'archive_safety.dart';
 import 'book_export_service.dart';
+import 'resource_presence.dart';
 import 'book_id.dart';
 import 'storage/chapter_disk_store.dart';
 import 'storage_service.dart';
@@ -370,7 +371,9 @@ class LibraryBackupService {
       final fontToken = settingsMap['importedFontPath'];
       if (fontToken is String) {
         final fontPayload = _payloadEntryForToken(fontToken);
-        if (fontPayload != null) allowedExactPaths.add(fontPayload);
+        if (fontPayload != null && fontPayload.startsWith('payload/fonts/')) {
+          allowedExactPaths.add(fontPayload);
+        }
       }
     }
 
@@ -536,6 +539,8 @@ class LibraryBackupService {
       }
       restoredBooks++;
     }
+
+    resetImportedResourceCache();
 
     return BackupRestoreResult(
       restoredBooks: restoredBooks,
@@ -903,8 +908,11 @@ String _readAndValidateManifestWorker(String zipPath) {
     if (manifestEntry == null) {
       throw const FormatException('备份文件缺少 backup.json 清单');
     }
-    final bytes = manifestEntry.readBytes();
-    if (bytes == null || bytes.isEmpty) {
+    final bytes = readBoundedArchiveBytes(
+      manifestEntry,
+      maxBytes: kMaxManifestBytes,
+    );
+    if (bytes.isEmpty) {
       throw const FormatException('备份清单内容为空');
     }
     return utf8.decode(bytes);
@@ -942,7 +950,7 @@ void _extractPayloadFilesWorker({
 
       final destFile = _resolveSafePayloadDest(normalized, appRoot);
       destFile.parent.createSync(recursive: true);
-      final out = OutputFileStream(destFile.path);
+      final out = BoundedArchiveFileOutput(destFile.path, budget: budget);
       try {
         entry.writeContent(out, freeMemory: true);
       } finally {
@@ -1044,7 +1052,9 @@ Map<String, dynamic> _parseValidatedBackupManifest(String raw) {
     throw const FormatException('不是有效的 ReadVibe 备份文件');
   }
   final version = map['schemaVersion'];
-  if (version is! num || version.toInt() > readvibeBackupSchemaVersion) {
+  if (version is! num ||
+      version.toInt() < 1 ||
+      version.toInt() > readvibeBackupSchemaVersion) {
     throw const FormatException('备份版本不受当前应用支持，请更新应用后重试');
   }
   if (map['books'] is! List) {

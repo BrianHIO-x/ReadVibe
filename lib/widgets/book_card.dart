@@ -296,6 +296,13 @@ class _BookCardState extends State<BookCard> {
                                   child: Image.file(
                                     File(coverPath!),
                                     fit: BoxFit.cover,
+                                    cacheWidth:
+                                        (180 *
+                                                MediaQuery.devicePixelRatioOf(
+                                                  context,
+                                                ))
+                                            .round()
+                                            .clamp(180, 640),
                                     filterQuality: FilterQuality.medium,
                                     errorBuilder: (_, _, _) {
                                       _handleCoverError();
@@ -365,62 +372,68 @@ class _BookCardState extends State<BookCard> {
                                   ),
                                 ),
                               ),
-                            if (availabilityLabel.isNotEmpty)
-                              Positioned(
-                                left: AppSpacing.xs,
-                                top: AppSpacing.xs,
-                                child: Container(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 82,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 5,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: availabilityColor,
-                                    borderRadius: BorderRadius.circular(
-                                      AppRadius.sm,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    availabilityLabel,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 8,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            // 5. Format badge
+                            // 5. Top badge row (availability + format) — shared
+                            //    Row prevents badges from colliding on narrow
+                            //    3-column cells or large system text scales.
                             Positioned(
                               top: AppSpacing.xs,
+                              left: AppSpacing.xs,
                               right: AppSpacing.xs,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: palette.accent,
-                                  borderRadius: BorderRadius.circular(
-                                    AppRadius.sm,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (availabilityLabel.isNotEmpty) ...[
+                                    Flexible(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: availabilityColor,
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadius.sm,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          availabilityLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 8,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ] else
+                                    const Spacer(),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.accent,
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadius.sm,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      book.format.name.toUpperCase(),
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w600,
+                                        color: palette.accent.computeLuminance() >
+                                                0.35
+                                            ? palette.background
+                                            : Colors.white,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                child: Text(
-                                  book.format.name.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w600,
-                                    color: palette.accent.computeLuminance() >
-                                            0.35
-                                        ? palette.background
-                                        : Colors.white,
-                                  ),
-                                ),
+                                ],
                               ),
                             ),
                             if (widget.selectionMode)

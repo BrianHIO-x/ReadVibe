@@ -238,14 +238,20 @@ class _ReaderNoteComposerSheetState extends State<_ReaderNoteComposerSheet> {
               ),
               Divider(height: 1, color: colors.border),
               Flexible(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.xl,
-                    AppSpacing.md,
-                    AppSpacing.xl,
-                    AppSpacing.md + (bottomInset > 0 ? 0 : bottomPadding),
-                  ),
-                  child: Column(
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  topHeight: 14,
+                  bottomHeight: 14,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.xl,
+                      AppSpacing.md,
+                      AppSpacing.xl,
+                      AppSpacing.md,
+                    ),
+                    child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (_quoteController.text.trim().isNotEmpty &&
@@ -391,33 +397,42 @@ class _ReaderNoteComposerSheetState extends State<_ReaderNoteComposerSheet> {
                       ),
                       const SizedBox(height: AppSpacing.md),
                       _buildTagSection(colors, accentColor),
-                      const SizedBox(height: AppSpacing.lg),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: () => Navigator.of(context).pop(),
-                              child: const Text('取消'),
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.md),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              onPressed: hasAnyBody ? _submit : null,
-                              style: AppButtonStyles.filledOverride(
-                                colors,
-                                backgroundColor: accentColor,
-                                foregroundColor: accentFg,
-                              ),
-                              icon: const Icon(Icons.check_rounded, size: 18),
-                              label: const Text('保存笔记'),
-                            ),
-                          ),
-                        ],
-                      ),
                     ],
                   ),
+                ),
+                ),
+              ),
+              Divider(height: 1, color: colors.border),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.sm,
+                  AppSpacing.xl,
+                  AppSpacing.md + (bottomInset > 0 ? 0 : bottomPadding),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton.icon(
+                        onPressed: hasAnyBody ? _submit : null,
+                        style: AppButtonStyles.filledOverride(
+                          colors,
+                          backgroundColor: accentColor,
+                          foregroundColor: accentFg,
+                        ),
+                        icon: const Icon(Icons.check_rounded, size: 18),
+                        label: const Text('保存笔记'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],

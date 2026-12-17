@@ -42,7 +42,7 @@ class AppTheme {
     ReaderThemeMode.light: ReaderThemeColors(
       background: Color(0xFFFFFFFF),
       text: Color(0xFF3D3229),
-      secondary: Color(0xFF8A7E72),
+      secondary: Color(0xFF6F6358),
       headerBg: Color(0xFFFFFFFF),
       border: Color(0xFFE8E0D4),
       accent: Color(0xFFB3543A),
@@ -50,7 +50,7 @@ class AppTheme {
     ReaderThemeMode.warm: ReaderThemeColors(
       background: Color(0xFFFAF7F2),
       text: Color(0xFF3D3229),
-      secondary: Color(0xFF8A7E72),
+      secondary: Color(0xFF6F6358),
       headerBg: Color(0xFFFAF7F2),
       border: Color(0xFFE8E0D4),
       accent: Color(0xFFB3543A),
@@ -58,7 +58,7 @@ class AppTheme {
     ReaderThemeMode.dark: ReaderThemeColors(
       background: Color(0xFF1A1816),
       text: Color(0xFFE8DFD4),
-      secondary: Color(0xFF9A9088),
+      secondary: Color(0xFFA69C93),
       headerBg: Color(0xFF242120),
       border: Color(0xFF3A3530),
       accent: Color(0xFFE3936F),
@@ -68,7 +68,7 @@ class AppTheme {
     ReaderThemeMode.black: ReaderThemeColors(
       background: Color(0xFF000000),
       text: Color(0xFFD8CFC4),
-      secondary: Color(0xFF8F867E),
+      secondary: Color(0xFF9E958C),
       headerBg: Color(0xFF0D0C0B),
       border: Color(0xFF2B2724),
       accent: Color(0xFFE3936F),

@@ -755,10 +755,33 @@ class _FakePdfRendererGateway implements PdfRendererGateway {
     required String filePath,
     required int pageIndex,
     required int widthPx,
+    int? maxHeightPx,
+    bool prefetch = false,
   }) async {
     renderedPages.add(pageIndex);
     return pngPath;
   }
+
+  @override
+  Future<String?> renderPageRegion({
+    required String filePath,
+    required int pageIndex,
+    required int widthPx,
+    required int heightPx,
+    required double cropLeft,
+    required double cropTop,
+    required double cropWidth,
+    required double cropHeight,
+  }) async => pngPath;
+
+  @override
+  Future<void> closeDocument(String filePath) async {}
+
+  @override
+  Future<void> cancelSearch() async {}
+
+  @override
+  Future<void> cancelPendingRenders() async {}
 
   @override
   Future<List<PdfTextSearchResult>> searchText({

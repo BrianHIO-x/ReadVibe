@@ -8,10 +8,11 @@ import android.provider.OpenableColumns
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Receives Android ACTION_VIEW / ACTION_SEND files and stages them for Flutter. */
@@ -40,23 +41,27 @@ class IncomingFileHandler(
                         result.success(null)
                         return@setMethodCallHandler
                     }
-                    executor.execute {
-                        try {
-                            val copied = copyIncomingFile(incoming)
-                            if (!disposed) {
-                                activity.runOnUiThread { result.success(copied) }
-                            }
-                        } catch (error: Throwable) {
-                            if (!disposed) {
+                    try {
+                        executor.execute {
+                            try {
+                                val copied = copyIncomingFile(incoming)
                                 activity.runOnUiThread {
-                                    result.error(
-                                        "INCOMING_FILE_FAILED",
-                                        error.message ?: "无法读取外部文件",
-                                        null,
-                                    )
+                                    if (!disposed) result.success(copied)
+                                }
+                            } catch (error: Throwable) {
+                                activity.runOnUiThread {
+                                    if (!disposed) {
+                                        result.error(
+                                            "INCOMING_FILE_FAILED",
+                                            error.message ?: "无法读取外部文件",
+                                            null,
+                                        )
+                                    }
                                 }
                             }
                         }
+                    } catch (_: RejectedExecutionException) {
+                        result.error("INCOMING_FILE_FAILED", "文件服务已关闭", null)
                     }
                 }
                 else -> result.notImplemented()
@@ -110,20 +115,26 @@ class IncomingFileHandler(
 
         var displayName: String? = null
         if (uri.scheme == "content") {
-            resolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (column >= 0) displayName = cursor.getString(column)
+            runCatching {
+                resolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (column >= 0) displayName = cursor.getString(column)
+                    }
                 }
             }
         }
-        val resolverType = if (uri.scheme == "content") resolver.getType(uri).orEmpty() else ""
+        val resolverType = if (uri.scheme == "content") {
+            runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
         val inferredExtension = when (mimeType.lowercase()) {
             "text/plain" -> ".txt"
             "application/epub+zip" -> ".epub"
@@ -171,16 +182,15 @@ class IncomingFileHandler(
             "${System.currentTimeMillis()}_${seq}.$asciiExtension"
         }
         val target = File(incomingDirectory, cacheName)
-        val input = when (uri.scheme) {
-            "file" -> FileInputStream(File(requireNotNull(uri.path)))
-            else -> resolver.openInputStream(uri)
-        } ?: error("系统未授予外部文件读取权限")
+        val input = BookImportProbe.openSafeExternalInputStream(activity, uri)
+            ?: error("系统未授予外部文件读取权限")
         var copiedBytes = 0L
         try {
             input.use { source ->
                 FileOutputStream(target).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
+                        if (disposed) throw IOException("导入已取消")
                         val count = source.read(buffer)
                         if (count < 0) break
                         copiedBytes += count

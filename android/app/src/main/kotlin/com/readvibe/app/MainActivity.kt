@@ -1,6 +1,10 @@
 package com.readvibe.app
 
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -17,8 +21,29 @@ class MainActivity : FlutterActivity() {
     private var systemTextActionHandler: SystemTextActionHandler? = null
     private var storageVaultHandler: StorageVaultHandler? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        disposeHandlers()
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         readerWindow = ReaderWindowHandler(this, messenger)
         biometricHandler = BiometricHandler(this, messenger)
@@ -33,8 +58,14 @@ class MainActivity : FlutterActivity() {
         storageVaultHandler = StorageVaultHandler(this, messenger)
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        disposeHandlers()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onPause() {
         bookPickerHandler?.onPause()
+        bookExporter?.onPause()
         storageVaultHandler?.onPause()
         super.onPause()
     }
@@ -42,6 +73,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         bookPickerHandler?.onResume()
+        bookExporter?.onResume()
         storageVaultHandler?.onResume()
     }
 
@@ -58,7 +90,7 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    override fun onDestroy() {
+    private fun disposeHandlers() {
         readerWindow?.dispose()
         readerWindow = null
         biometricHandler?.dispose()
@@ -81,6 +113,10 @@ class MainActivity : FlutterActivity() {
         systemTextActionHandler = null
         storageVaultHandler?.dispose()
         storageVaultHandler = null
+    }
+
+    override fun onDestroy() {
+        disposeHandlers()
         super.onDestroy()
     }
 }

@@ -383,9 +383,14 @@ class UpdateDownloadService implements UpdateDownloader {
       // Restrict cleanup to old sessions; never remove an installer's fresh file.
       final stale = DateTime.now().subtract(const Duration(days: 2));
       await for (final entry in root.list(followLinks: false)) {
-        if (entry is Directory &&
-            (await entry.stat()).modified.isBefore(stale)) {
-          await entry.delete(recursive: true);
+        if (entry is Directory) {
+          try {
+            if ((await entry.stat()).modified.isBefore(stale)) {
+              await entry.delete(recursive: true);
+            }
+          } on FileSystemException {
+            // Best-effort cleanup of stale update session directories.
+          }
         }
       }
       session = await root.createTemp('download-');

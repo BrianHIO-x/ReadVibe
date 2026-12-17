@@ -10,6 +10,7 @@ import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import 'app_dialog.dart';
+import 'app_sheet.dart';
 import 'release_notes_view.dart';
 
 /// Keeps download, retry and installation in one user-controlled flow.
@@ -145,43 +146,61 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               ),
               const SizedBox(height: AppSpacing.md),
               if (_noteBlocks.isNotEmpty)
-                Container(
-                  width: double.infinity,
-                  constraints: BoxConstraints(maxHeight: maxNotesHeight),
-                  decoration: BoxDecoration(
-                    color: Color.alphaBlend(
+                Builder(
+                  builder: (context) {
+                    final notesSurface = Color.alphaBlend(
                       colors.text.withValues(alpha: dark ? 0.05 : 0.025),
                       colors.headerBg,
-                    ),
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: colors.border),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: RawScrollbar(
-                    controller: _notesScrollController,
-                    thumbVisibility: true,
-                    thickness: 3.5,
-                    radius: const Radius.circular(999),
-                    thumbColor: colors.secondary.withValues(
-                      alpha: dark ? 0.45 : 0.35,
-                    ),
-                    padding: const EdgeInsets.only(right: 3, top: 8, bottom: 8),
-                    child: SingleChildScrollView(
-                      controller: _notesScrollController,
-                      padding: const EdgeInsets.all(AppSpacing.md),
-                      child: ReleaseNotesView(
-                        blocks: _noteBlocks,
-                        colors: colors,
+                    );
+                    return Container(
+                      width: double.infinity,
+                      constraints: BoxConstraints(maxHeight: maxNotesHeight),
+                      decoration: BoxDecoration(
+                        color: notesSurface,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        border: Border.all(color: colors.border),
                       ),
-                    ),
-                  ),
+                      clipBehavior: Clip.antiAlias,
+                      child: AppScrollEdgeFade(
+                        color: notesSurface,
+                        topHeight: 14,
+                        bottomHeight: 16,
+                        child: RawScrollbar(
+                          controller: _notesScrollController,
+                          thumbVisibility: true,
+                          thickness: 3.5,
+                          radius: const Radius.circular(999),
+                          thumbColor: colors.secondary.withValues(
+                            alpha: dark ? 0.45 : 0.35,
+                          ),
+                          padding: const EdgeInsets.only(
+                            right: 3,
+                            top: 8,
+                            bottom: 8,
+                          ),
+                          child: SingleChildScrollView(
+                            controller: _notesScrollController,
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            child: ReleaseNotesView(
+                              blocks: _noteBlocks,
+                              colors: colors,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               if (_progress != null && _busy && _downloaded == null) ...[
                 const SizedBox(height: AppSpacing.md),
                 // Backup probing keeps no committed progress bar state yet, so
                 // an indeterminate bar is shown until a line resumes downloading.
-                LinearProgressIndicator(
-                  value: _progress!.probing ? null : _progress!.fraction,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  child: LinearProgressIndicator(
+                    minHeight: 5,
+                    value: _progress!.probing ? null : _progress!.fraction,
+                  ),
                 ),
                 if (!_progress!.probing) ...[
                   const SizedBox(height: AppSpacing.sm),

@@ -90,6 +90,8 @@ class AppToast {
     IconData? icon,
     Duration? duration,
     double bottomOffset = 0,
+    String? actionLabel,
+    VoidCallback? onAction,
   }) => show(
     context,
     message,
@@ -98,6 +100,8 @@ class AppToast {
     icon: icon,
     duration: duration,
     bottomOffset: bottomOffset,
+    actionLabel: actionLabel,
+    onAction: onAction,
   );
 
   static void error(
@@ -107,6 +111,8 @@ class AppToast {
     IconData? icon,
     Duration? duration,
     double bottomOffset = 0,
+    String? actionLabel,
+    VoidCallback? onAction,
   }) => show(
     context,
     message,
@@ -115,6 +121,8 @@ class AppToast {
     icon: icon,
     duration: duration,
     bottomOffset: bottomOffset,
+    actionLabel: actionLabel,
+    onAction: onAction,
   );
 
   static void loading(
@@ -130,7 +138,9 @@ class AppToast {
     bottomOffset: bottomOffset,
   );
 
-  static void hide(BuildContext context) {
+  static void hide(BuildContext context) => hideCurrent();
+
+  static void hideCurrent() {
     final state = _overlayKey.currentState;
     if (state != null && state.mounted) {
       state.dismiss();
@@ -524,8 +534,11 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
           AppToastTone.success => Icons.check_rounded,
           AppToastTone.error => Icons.priority_high_rounded,
         };
+    final scaledLength =
+        _payload.message.length * mq.textScaler.scale(1.0).clamp(1.0, 2.0);
     final isCompactPill =
-        _payload.message.length <= 22 && !_payload.message.contains('\n');
+        !_payload.message.contains('\n') &&
+        scaledLength <= (_payload.hasAction ? 14.0 : 20.0);
     final borderRadius = BorderRadius.circular(isCompactPill ? 999 : 20);
 
     return AnimatedPositioned(
@@ -673,37 +686,55 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
                                         ),
                                       ),
                                       if (_payload.hasAction) ...[
-                                        const SizedBox(width: 10),
-                                        PressableScale(
-                                          pressedScale: 0.92,
-                                          child: GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: _handleActionTap,
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 11,
-                                                    vertical: 5,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: palette.accent
-                                                    .withValues(
-                                                      alpha: isDarkPaper
-                                                          ? 0.22
-                                                          : 0.13,
+                                        const SizedBox(width: 8),
+                                        Semantics(
+                                          button: true,
+                                          label: _payload.actionLabel!,
+                                          child: PressableScale(
+                                            pressedScale: 0.92,
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: _handleActionTap,
+                                              child: ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      minWidth: 44,
+                                                      minHeight: 36,
                                                     ),
-                                                borderRadius:
-                                                    BorderRadius.circular(999),
-                                              ),
-                                              child: Text(
-                                                _payload.actionLabel!,
-                                                style: TextStyle(
-                                                  color: palette.accent,
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w700,
-                                                  height: 1.2,
-                                                  decoration:
-                                                      TextDecoration.none,
+                                                child: Center(
+                                                  widthFactor: 1.0,
+                                                  heightFactor: 1.0,
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 12,
+                                                          vertical: 6,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: palette.accent
+                                                          .withValues(
+                                                            alpha: isDarkPaper
+                                                                ? 0.22
+                                                                : 0.13,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            999,
+                                                          ),
+                                                    ),
+                                                    child: Text(
+                                                      _payload.actionLabel!,
+                                                      style: TextStyle(
+                                                        color: palette.accent,
+                                                        fontSize: 12.5,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        height: 1.2,
+                                                        decoration:
+                                                            TextDecoration.none,
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ),
@@ -717,9 +748,9 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
                             ),
                             if (_payload.hasAction && !reduced)
                               Positioned(
-                                left: 16,
-                                right: 16,
-                                bottom: 0,
+                                left: isCompactPill ? 24 : 18,
+                                right: isCompactPill ? 24 : 18,
+                                bottom: 1.5,
                                 height: 2.0,
                                 child: AnimatedBuilder(
                                   animation: _countdownController,

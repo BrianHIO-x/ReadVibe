@@ -125,25 +125,30 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>>
     if (widget.options.isEmpty) return const SizedBox.shrink();
     final colors = widget.colors;
     final dark = AppOverlayTheme.isDark(colors);
+    final oledBlack = colors.background.computeLuminance() < 0.01;
     final selectedIndex = _resolveIndex();
     final count = widget.options.length;
     final isAccent = widget.variant == AppSegmentedVariant.accent;
 
-    final trackColor = Color.alphaBlend(
-      colors.text.withValues(alpha: dark ? 0.10 : 0.055),
-      colors.headerBg,
-    );
+    final trackColor = oledBlack
+        ? const Color(0xFF171514)
+        : Color.alphaBlend(
+            colors.text.withValues(alpha: dark ? 0.10 : 0.055),
+            colors.headerBg,
+          );
     final thumbColor = isAccent
         ? colors.accent
-        : (dark
-              ? Color.alphaBlend(
-                  Colors.white.withValues(alpha: 0.11),
-                  colors.headerBg,
-                )
-              : Color.alphaBlend(
-                  Colors.white.withValues(alpha: 0.88),
-                  colors.headerBg,
-                ));
+        : (oledBlack
+              ? const Color(0xFF2B2724)
+              : (dark
+                    ? Color.alphaBlend(
+                        Colors.white.withValues(alpha: 0.13),
+                        colors.headerBg,
+                      )
+                    : Color.alphaBlend(
+                        Colors.white.withValues(alpha: 0.88),
+                        colors.headerBg,
+                      )));
     final activeFg = isAccent
         ? (dark ? colors.background : Colors.white)
         : colors.accent;
@@ -227,11 +232,13 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>>
                                 border: Border.all(
                                   color: isAccent
                                       ? Colors.white.withValues(
-                                          alpha: dark ? 0.16 : 0.22,
+                                          alpha: dark ? 0.18 : 0.22,
                                         )
-                                      : (dark
-                                            ? Colors.white.withValues(alpha: 0.10)
-                                            : colors.accent.withValues(alpha: 0.24)),
+                                      : (oledBlack
+                                            ? Colors.white.withValues(alpha: 0.16)
+                                            : (dark
+                                                  ? Colors.white.withValues(alpha: 0.12)
+                                                  : colors.accent.withValues(alpha: 0.24))),
                                   width: 0.85,
                                 ),
                                 boxShadow: [
@@ -466,9 +473,8 @@ class _AppTabTransitionState extends State<AppTabTransition> {
         );
         final scaleTween = Tween<double>(begin: 0.985, end: 1.0);
         return FadeTransition(
-          opacity: CurvedAnimation(
-            parent: animation,
-            curve: const Interval(0.08, 1.0, curve: Curves.easeOut),
+          opacity: animation.drive(
+            CurveTween(curve: const Interval(0.08, 1.0, curve: Curves.easeOut)),
           ),
           child: SlideTransition(
             position: offsetTween.animate(animation),

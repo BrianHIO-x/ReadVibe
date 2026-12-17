@@ -65,7 +65,7 @@ android {
                     ?: throw GradleException("key.properties 缺少 keyAlias")
                 keyPassword = releaseKeyProperties.getProperty("keyPassword")
                     ?: throw GradleException("key.properties 缺少 keyPassword")
-                enableV1Signing = true
+                enableV1Signing = false
                 enableV2Signing = true
             }
         }

@@ -3,7 +3,9 @@ package com.readvibe.app
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -79,8 +81,15 @@ class SystemTextActionHandler(private val activity: Activity, messenger: BinaryM
         }
         val targets = linkedMapOf<String, Map<String, Any>>()
         for ((intentKind, intent) in queryIntents) {
-            @Suppress("DEPRECATION")
-            val resolved = packageManager.queryIntentActivities(intent, 0)
+            val resolved = if (Build.VERSION.SDK_INT >= 33) {
+                packageManager.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(intent, 0)
+            }
             for (info in resolved) {
                 val activityInfo = info.activityInfo ?: continue
                 val packageName = activityInfo.packageName.orEmpty()

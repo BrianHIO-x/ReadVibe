@@ -367,6 +367,7 @@ class Book {
     String? title,
     String? author,
     List<Chapter>? chapters,
+    int? txtParserVersion,
     int? contentRevision,
     int? wordCount,
     List<int>? chapterWordCounts,
@@ -388,7 +389,7 @@ class Book {
       chapterCount: chapters == null ? chapterCount : nextChapters.length,
       importDate: importDate,
       fileSize: fileSize,
-      txtParserVersion: txtParserVersion,
+      txtParserVersion: txtParserVersion ?? this.txtParserVersion,
       contentRevision: contentRevision ?? this.contentRevision,
       wordCount: clearWordCounts ? null : wordCount ?? this.wordCount,
       chapterWordCounts: clearWordCounts

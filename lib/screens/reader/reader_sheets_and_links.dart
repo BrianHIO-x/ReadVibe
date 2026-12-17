@@ -18,6 +18,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       systemBrightness: MediaQuery.platformBrightnessOf(context),
     );
     _beginReaderModal();
+    int? selectedChapter;
     try {
       await showAppSheet<void>(
         context: context,
@@ -44,7 +45,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
                   _wordCountController.chapterWordCounts,
               collapsedGroupIds: _collapsedTocGroupIds,
               onGroupExpansionChanged: _handleTocGroupExpansionChanged,
-              onSelect: _openChapter,
+              onSelect: (index) => selectedChapter = index,
             ),
           ),
         ),
@@ -52,6 +53,10 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     } finally {
       _endReaderModal();
     }
+    if (selectedChapter == null || !mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    _openChapter(selectedChapter!);
   }
 
   void _handleTocGroupExpansionChanged(String groupId, bool expanded) {
@@ -246,7 +251,14 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       final localDy =
           payload.startGlobalDy! - surfaceObj.localToGlobal(Offset.zero).dy;
       if (localDy.isFinite) {
-        approxOffset = math.max(0.0, snapshot.offset + localDy);
+        // `_captureReadingTextAnchor` adds `_visualTopInsetForMode(mode)` onto
+        // `snapshot.offset`. Subtract it here so selection probing does not
+        // double-count the top inset and overshoot by ~60-90px.
+        final insetAdjust =
+            _settings.readingMode == ReaderReadingMode.simulation
+            ? _readerViewPadding.top + AppSpacing.sm
+            : _visualTopInsetForMode(_settings.readingMode);
+        approxOffset = math.max(0.0, snapshot.offset + localDy - insetAdjust);
       }
     }
     final hintAnchor = _captureReadingTextAnchor(
@@ -371,13 +383,17 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         onAction: () {
           if (!mounted) return;
           if (_bookmarks.any((mark) => mark.id == existing.id)) return;
-          _commitBookmarks([..._bookmarks, existing], currentMarked: true);
+          _commitBookmarks([..._bookmarks, existing]);
+          _refreshCurrentBookmarkState();
         },
       );
       return;
     }
     if (_bookmarks.length >= maxReaderBookmarksPerBook) {
-      _showReaderMessage('这本书的书签已达 $maxReaderBookmarksPerBook 条上限');
+      _showReaderMessage(
+        '这本书的书签已达 $maxReaderBookmarksPerBook 条上限',
+        tone: AppToastTone.error,
+      );
       return;
     }
     _commitBookmarks([
@@ -398,7 +414,10 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
   ) async {
     if (!mounted) return;
     if (_notes.length >= maxReaderNotesPerBook) {
-      _showReaderMessage('这本书的笔记已达 $maxReaderNotesPerBook 条上限');
+      _showReaderMessage(
+        '这本书的笔记已达 $maxReaderNotesPerBook 条上限',
+        tone: AppToastTone.error,
+      );
       return;
     }
     final span = _resolveSelectionSpan(payload);
@@ -441,7 +460,10 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
   }) async {
     if (!mounted || _readerModalOpen) return;
     if (_notes.length >= maxReaderNotesPerBook) {
-      _showReaderMessage('这本书的笔记已达 $maxReaderNotesPerBook 条上限');
+      _showReaderMessage(
+        '这本书的笔记已达 $maxReaderNotesPerBook 条上限',
+        tone: AppToastTone.error,
+      );
       return;
     }
     final span = _resolveSelectionSpan(payload);
@@ -696,122 +718,174 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
             maxChildSize: 0.95,
             minChildSize: 0.38,
             builder: (_, scrollController) => StatefulBuilder(
-            builder: (_, setSheetState) => ReaderNotesHubSheet(
-              bookTitle: _book.title,
-              author: _book.author,
-              notes: _notes,
-              bookmarks: _bookmarks,
-              colors: themeColors,
-              scrollController: scrollController,
-              onSelectNote: (note) {
-                selectedNote = note;
-                Navigator.of(sheetContext).pop();
-              },
-              onEditNote: (note) async {
-                final draft = await showReaderNoteComposerSheet(
-                  context: sheetContext,
-                  colors: themeColors,
-                  title: note.hasContent ? '编辑笔记' : '写笔记',
-                  locationLabel: note.chapterTitle.isNotEmpty
-                      ? note.chapterTitle
-                      : '第 ${note.chapterIndex + 1} 章',
-                  initialQuote: note.quote,
-                  initialContent: note.content,
-                  initialColor: note.color,
-                  initialStyle: note.style,
-                  initialCategory: note.category,
-                  initialTags: note.tags,
-                  allowDelete: true,
-                );
-                if (draft == null || !mounted) return;
-                if (draft.deleted) {
-                  _deleteRichNote(note);
-                } else {
-                  _commitNotes([
-                    for (final entry in _notes)
-                      if (entry.id == note.id)
-                        entry.copyWith(
-                          quote: draft.quote,
-                          content: draft.content,
-                          color: draft.color,
-                          style: draft.style,
-                          category: draft.category,
-                          tags: draft.tags,
-                          updatedAt: DateTime.now(),
-                        )
-                      else
-                        entry,
-                  ]);
-                }
-                setSheetState(() {});
-              },
-              onDeleteNote: (note) {
-                _deleteRichNote(note);
-                setSheetState(() {});
-              },
-              onSelectBookmark: (mark) {
-                selectedBookmark = mark;
-                Navigator.of(sheetContext).pop();
-              },
-              onDeleteBookmark: (mark) {
-                _deleteBookmark(mark);
-                setSheetState(() {});
-              },
-              onPromoteBookmarkToNote: (mark) async {
-                final draft = await showReaderNoteComposerSheet(
-                  context: sheetContext,
-                  colors: themeColors,
-                  title: '将书签转为笔记',
-                  locationLabel: mark.chapterTitle.isNotEmpty
-                      ? mark.chapterTitle
-                      : '第 ${mark.chapterIndex + 1} 章',
-                  initialQuote: mark.excerpt,
-                );
-                if (draft == null || draft.deleted || !mounted) return;
-                var startOffset = math.max(0, mark.characterOffset);
-                var endOffset = startOffset;
-                if (mark.chapterIndex >= 0 &&
-                    mark.chapterIndex < _book.chapters.length &&
-                    draft.quote.trim().isNotEmpty) {
-                  final paragraphs = _paragraphsFor(
-                    _book.chapters[mark.chapterIndex],
+            builder: (_, setSheetState) {
+              void safeRefreshSheet() {
+                if (sheetContext.mounted) setSheetState(() {});
+              }
+
+              return ReaderNotesHubSheet(
+                bookTitle: _book.title,
+                author: _book.author,
+                notes: _notes,
+                bookmarks: _bookmarks,
+                colors: themeColors,
+                scrollController: scrollController,
+                onSelectNote: (note) {
+                  selectedNote = note;
+                  Navigator.of(sheetContext).pop();
+                },
+                onEditNote: (note) async {
+                  final draft = await showReaderNoteComposerSheet(
+                    context: sheetContext,
+                    colors: themeColors,
+                    title: note.hasContent ? '编辑笔记' : '写笔记',
+                    locationLabel: note.chapterTitle.isNotEmpty
+                        ? note.chapterTitle
+                        : '第 ${note.chapterIndex + 1} 章',
+                    initialQuote: note.quote,
+                    initialContent: note.content,
+                    initialColor: note.color,
+                    initialStyle: note.style,
+                    initialCategory: note.category,
+                    initialTags: note.tags,
+                    allowDelete: true,
                   );
-                  if (mark.paragraphIndex >= 0 &&
-                      mark.paragraphIndex < paragraphs.length) {
-                    final hit = _bestMatchOffset(
-                      paragraphs[mark.paragraphIndex],
-                      draft.quote.trim(),
-                      nearOffset: startOffset,
+                  if (draft == null || !mounted) return;
+                  if (draft.deleted) {
+                    _deleteRichNote(note);
+                    safeRefreshSheet();
+                    _showReaderMessage(
+                      '已删除笔记',
+                      icon: Icons.delete_outline_rounded,
+                      actionLabel: '撤销',
+                      onAction: () {
+                        if (!mounted) return;
+                        if (_notes.any((entry) => entry.id == note.id)) return;
+                        _commitNotes(<ReaderNote>[..._notes, note]);
+                        safeRefreshSheet();
+                      },
                     );
-                    if (hit != null) {
-                      startOffset = hit.$1;
-                      endOffset = hit.$2;
+                  } else {
+                    _commitNotes([
+                      for (final entry in _notes)
+                        if (entry.id == note.id)
+                          entry.copyWith(
+                            quote: draft.quote,
+                            content: draft.content,
+                            color: draft.color,
+                            style: draft.style,
+                            category: draft.category,
+                            tags: draft.tags,
+                            updatedAt: DateTime.now(),
+                          )
+                        else
+                          entry,
+                    ]);
+                    safeRefreshSheet();
+                    _showReaderMessage('笔记已更新', tone: AppToastTone.success);
+                  }
+                },
+                onDeleteNote: (note) {
+                  _deleteRichNote(note);
+                  safeRefreshSheet();
+                  _showReaderMessage(
+                    '已删除划线与笔记',
+                    icon: Icons.delete_outline_rounded,
+                    actionLabel: '撤销',
+                    onAction: () {
+                      if (!mounted) return;
+                      if (_notes.any((entry) => entry.id == note.id)) return;
+                      _commitNotes(<ReaderNote>[..._notes, note]);
+                      safeRefreshSheet();
+                    },
+                  );
+                },
+                onSelectBookmark: (mark) {
+                  selectedBookmark = mark;
+                  Navigator.of(sheetContext).pop();
+                },
+                onDeleteBookmark: (mark) {
+                  _deleteBookmark(mark);
+                  safeRefreshSheet();
+                  _showReaderMessage(
+                    '已删除书签',
+                    icon: Icons.bookmark_remove_outlined,
+                    actionLabel: '撤销',
+                    onAction: () {
+                      if (!mounted) return;
+                      if (_bookmarks.any((entry) => entry.id == mark.id)) {
+                        return;
+                      }
+                      _commitBookmarks([..._bookmarks, mark]);
+                      _refreshCurrentBookmarkState();
+                      safeRefreshSheet();
+                    },
+                  );
+                },
+                onPromoteBookmarkToNote: (mark) async {
+                  if (_notes.length >= maxReaderNotesPerBook) {
+                    _showReaderMessage(
+                      '这本书的笔记已达 $maxReaderNotesPerBook 条上限',
+                      tone: AppToastTone.error,
+                    );
+                    return;
+                  }
+                  final draft = await showReaderNoteComposerSheet(
+                    context: sheetContext,
+                    colors: themeColors,
+                    title: '将书签转为笔记',
+                    locationLabel: mark.chapterTitle.isNotEmpty
+                        ? mark.chapterTitle
+                        : '第 ${mark.chapterIndex + 1} 章',
+                    initialQuote: mark.excerpt,
+                  );
+                  if (draft == null || draft.deleted || !mounted) return;
+                  var startOffset = math.max(0, mark.characterOffset);
+                  var endOffset = startOffset;
+                  if (mark.chapterIndex >= 0 &&
+                      mark.chapterIndex < _book.chapters.length &&
+                      draft.quote.trim().isNotEmpty) {
+                    final paragraphs = _paragraphsFor(
+                      _book.chapters[mark.chapterIndex],
+                    );
+                    if (mark.paragraphIndex >= 0 &&
+                        mark.paragraphIndex < paragraphs.length) {
+                      final hit = _bestMatchOffset(
+                        paragraphs[mark.paragraphIndex],
+                        draft.quote.trim(),
+                        nearOffset: startOffset,
+                      );
+                      if (hit != null) {
+                        startOffset = hit.$1;
+                        endOffset = hit.$2;
+                      }
                     }
                   }
-                }
-                final now = DateTime.now();
-                final created = ReaderNote(
-                  id: '${_book.id}:${mark.chapterIndex}:${mark.paragraphIndex}:${now.microsecondsSinceEpoch}',
-                  bookId: _book.id,
-                  chapterIndex: mark.chapterIndex,
-                  chapterTitle: mark.chapterTitle,
-                  paragraphIndex: mark.paragraphIndex,
-                  startOffset: startOffset,
-                  endOffset: endOffset,
-                  quote: draft.quote,
-                  content: draft.content,
-                  color: draft.color,
-                  style: draft.style,
-                  category: draft.category,
-                  tags: draft.tags,
-                  chapterProgress: mark.chapterProgress,
-                  createdAt: now,
-                  updatedAt: now,
-                );
-                _commitNotes(<ReaderNote>[..._notes, created]);
-                setSheetState(() {});
-              },
-            ),
+                  final now = DateTime.now();
+                  final created = ReaderNote(
+                    id: '${_book.id}:${mark.chapterIndex}:${mark.paragraphIndex}:${now.microsecondsSinceEpoch}',
+                    bookId: _book.id,
+                    chapterIndex: mark.chapterIndex,
+                    chapterTitle: mark.chapterTitle,
+                    paragraphIndex: mark.paragraphIndex,
+                    startOffset: startOffset,
+                    endOffset: endOffset,
+                    quote: draft.quote,
+                    content: draft.content,
+                    color: draft.color,
+                    style: draft.style,
+                    category: draft.category,
+                    tags: draft.tags,
+                    chapterProgress: mark.chapterProgress,
+                    createdAt: now,
+                    updatedAt: now,
+                  );
+                  _commitNotes(<ReaderNote>[..._notes, created]);
+                  safeRefreshSheet();
+                  _showReaderMessage('已将书签转为笔记', tone: AppToastTone.success);
+                },
+              );
+            },
           ),
         ),
         ),
@@ -838,7 +912,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
 
   void _openNote(ReaderNote note) {
     if (note.chapterIndex < 0 || note.chapterIndex >= _book.chapters.length) {
-      _showReaderMessage('这条笔记指向的章节已不存在');
+      _showReaderMessage('这条笔记指向的章节已不存在', tone: AppToastTone.error);
       return;
     }
     _pinnedReadingAnchor = null;
@@ -864,7 +938,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
 
   void _openBookmark(ReaderBookmark mark) {
     if (mark.chapterIndex < 0 || mark.chapterIndex >= _book.chapters.length) {
-      _showReaderMessage('这条书签指向的章节已不存在');
+      _showReaderMessage('这条书签指向的章节已不存在', tone: AppToastTone.error);
       return;
     }
     _pinnedReadingAnchor = null;
@@ -912,7 +986,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     _lastEpubLinkOpenedAt = now;
     if (target.chapterIndex < 0 ||
         target.chapterIndex >= _book.chapters.length) {
-      _showReaderMessage('这个链接指向的位置不在本书内');
+      _showReaderMessage('这个链接指向的位置不在本书内', tone: AppToastTone.error);
       return;
     }
     // A directory row is a destination, not an annotation reference: jump
@@ -936,10 +1010,9 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
           child: SafeArea(
             top: false,
             bottom: false,
-            child: SingleChildScrollView(
-              padding: EdgeInsets.only(
-                bottom:
-                    AppSpacing.lg + MediaQuery.paddingOf(sheetContext).bottom,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.68,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -950,19 +1023,29 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
                     subtitle: _book.chapters[target.chapterIndex].title,
                   ),
                   Divider(height: 1, color: themeColors.border),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-                    child: Text(
-                      note,
-                      style: TextStyle(
-                        color: themeColors.text,
-                        fontSize: 15,
-                        height: 1.7,
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                      child: SelectionArea(
+                        child: Text(
+                          note,
+                          style: TextStyle(
+                            color: themeColors.text,
+                            fontSize: 15,
+                            height: 1.7,
+                          ),
+                        ),
                       ),
                     ),
                   ),
+                  Divider(height: 1, color: themeColors.border),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: EdgeInsets.fromLTRB(
+                      20,
+                      AppSpacing.xs,
+                      20,
+                      AppSpacing.sm + MediaQuery.paddingOf(sheetContext).bottom,
+                    ),
                     child: Align(
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
@@ -1188,15 +1271,25 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       return;
     }
     _pinnedReadingAnchor = null;
+    final prefixLen = _paragraphPrefixLength(
+      _book.chapters[result.chapterIndex],
+      result.paragraphIndex,
+    );
+    final startOffset = result.characterOffset + prefixLen;
+    final matchLen = result.matchedText.isNotEmpty
+        ? result.matchedText.length
+        : 1;
     final anchor = ReadingTextAnchor(
       chapterIndex: result.chapterIndex,
       paragraphIndex: result.paragraphIndex,
-      characterOffset:
-          result.characterOffset +
-          _paragraphPrefixLength(
-            _book.chapters[result.chapterIndex],
-            result.paragraphIndex,
-          ),
+      characterOffset: startOffset,
+    );
+    _triggerSearchFlash(
+      chapterIndex: result.chapterIndex,
+      paragraphIndex: result.paragraphIndex,
+      startOffset: startOffset,
+      endOffset: startOffset + matchLen,
+      query: result.matchedText,
     );
     _beginReadingModeReload();
     if (_settings.readingMode == ReaderReadingMode.continuous) {
@@ -1361,9 +1454,15 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     VoidCallback? onAction,
   }) {
     if (!mounted) return;
-    final bottomReserve = _showOverlay
-        ? (_book.chapters.length > 1 ? 128.0 : 84.0)
-        : 0.0;
+    double bottomReserve = 0.0;
+    if (_showOverlay && !_readerModalOpen) {
+      final footerBox = _footerRowKey.currentContext?.findRenderObject();
+      if (footerBox is RenderBox && footerBox.attached && footerBox.hasSize) {
+        bottomReserve = footerBox.size.height + _footerTextGap + AppSpacing.md;
+      } else {
+        bottomReserve = _book.chapters.length > 1 ? 128.0 : 84.0;
+      }
+    }
     AppToast.show(
       context,
       message,

@@ -16,6 +16,7 @@ import '../models/reader_bookmark.dart';
 import '../models/reader_note.dart';
 import '../models/reader_settings.dart';
 import 'archive_safety.dart';
+import 'resource_presence.dart';
 import 'storage/chapter_disk_store.dart';
 import 'storage_service.dart';
 import 'storage_vault_channel.dart';
@@ -290,7 +291,7 @@ class DataSafetyVaultService {
         if (rawBooks is List) {
           bookCount = rawBooks.length;
           for (final item in rawBooks) {
-            if (item is Map && item['isPrivate'] == true) {
+            if (item is Map && _isPrivateBookRecord(item)) {
               privateBookCount++;
             }
           }
@@ -318,22 +319,50 @@ class DataSafetyVaultService {
   }
 
   Future<VaultStatus?> bindFolder() async {
-    final access = await StorageVaultChannel.pickTree();
+    final previousConfig = await loadConfig();
+    final previousUri = previousConfig.treeUri;
+    final initialTreeUri =
+        previousUri != null && previousUri.startsWith('content://')
+        ? previousUri
+        : null;
+    final access = await StorageVaultChannel.pickTree(
+      initialTreeUri: initialTreeUri,
+    );
     if (access == null || !access.valid) return null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyTreeUri, access.treeUri);
     await prefs.setString(_keyDisplayName, access.displayName);
     await prefs.remove(_keyLastError);
+    if (previousUri != null &&
+        previousUri != access.treeUri &&
+        previousUri.startsWith('content://')) {
+      try {
+        await StorageVaultChannel.releaseTree(previousUri);
+      } on Object {
+        // Best-effort release of previously persisted SAF tree grant.
+      }
+    }
     return loadStatus();
   }
 
   Future<VaultStatus?> bindDirectFolder(String path) async {
+    final previousConfig = await loadConfig();
+    final previousUri = previousConfig.treeUri;
     final access = await StorageVaultChannel.bindLocalDirectory(path);
     if (access == null || !access.valid) return null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyTreeUri, access.treeUri);
     await prefs.setString(_keyDisplayName, access.displayName);
     await prefs.remove(_keyLastError);
+    if (previousUri != null &&
+        previousUri != access.treeUri &&
+        previousUri.startsWith('content://')) {
+      try {
+        await StorageVaultChannel.releaseTree(previousUri);
+      } on Object {
+        // Best-effort release of previously persisted SAF tree grant.
+      }
+    }
     return loadStatus();
   }
 
@@ -406,7 +435,8 @@ class DataSafetyVaultService {
     }
   }
 
-  Future<VaultSyncReport> syncNow() => _runExclusive(() async {
+  Future<VaultSyncReport> syncNow({bool allowEmptyWipe = false}) =>
+      _runExclusive(() async {
     final config = await loadConfig();
     if (!config.isBound) {
       return const VaultSyncReport(
@@ -480,7 +510,7 @@ class DataSafetyVaultService {
       for (final raw in rawRecords) {
         final id = raw['id']?.toString() ?? '';
         if (id.isEmpty) continue;
-        final isPrivate = raw['isPrivate'] == true;
+        final isPrivate = _isPrivateBookRecord(raw);
         if (isPrivate && !config.includePrivate) continue;
 
         final record = Map<String, dynamic>.from(
@@ -496,6 +526,23 @@ class DataSafetyVaultService {
           raw: raw,
           bookDir: bookDir,
           appRoot: appRoot,
+        );
+      }
+
+      // Guard against wiping an existing vault after a fresh reinstall when
+      // the local library is completely empty (no books at all).
+      final remoteHasBooks =
+          prevBookPayloads.isNotEmpty ||
+          existingListing.files.any((f) => f.relativePath.startsWith('books/'));
+      if (!allowEmptyWipe && rawRecords.isEmpty && remoteHasBooks) {
+        const msg = '检测到守护目录内已有备份，本地书架为空；请先点击「从守护目录恢复」避免覆盖旧备份';
+        await _setLastError(msg);
+        return VaultSyncReport(
+          uploadedBooks: 0,
+          skippedBooks: 0,
+          deletedOrphans: 0,
+          totalBytes: existingListing.totalBytes,
+          errorMessage: msg,
         );
       }
 
@@ -567,16 +614,35 @@ class DataSafetyVaultService {
           (item) => item['id']?.toString() == id,
           orElse: () => record,
         );
+        final embeddedFontPaths = <String>[];
+        final rawEmbeddedFonts = rawRecord['embeddedFonts'];
+        if (rawEmbeddedFonts is Map) {
+          for (final value in rawEmbeddedFonts.values) {
+            if (value is String && value.trim().isNotEmpty) {
+              embeddedFontPaths.add(value.trim());
+            }
+          }
+        }
+        final legacyBookJsonPath = p.join(
+          appRoot,
+          'books',
+          '${p.basename(bookDir.path)}.json',
+        );
         final stagingFile = File(
-          p.join(stagingDir.path, '${p.basename(relPath)}.${DateTime.now().microsecondsSinceEpoch}'),
+          p.join(
+            stagingDir.path,
+            '${p.basename(relPath)}.${DateTime.now().microsecondsSinceEpoch}',
+          ),
         );
         try {
           await _packBookArchiveInIsolate(
             zipPath: stagingFile.path,
             appRoot: appRoot,
             bookDirPath: bookDir.path,
+            legacyBookJsonPath: legacyBookJsonPath,
             sourcePath: rawRecord['sourcePath']?.toString(),
             coverPath: rawRecord['coverImagePath']?.toString(),
+            embeddedFontPaths: embeddedFontPaths,
             tokenizedMetaJson: jsonEncode(record),
           );
           final sizeBytes = await stagingFile.length();
@@ -616,10 +682,25 @@ class DataSafetyVaultService {
         }
       }
 
+      // If quota/low-space paused the loop early, keep previously synced
+      // payload indices for unvisited books whose remote .rvbook still exists
+      // so verifyAndCleanVault() never treats them as orphans.
+      if (quotaPaused || lowSpacePaused) {
+        for (final record in desiredBooks) {
+          final id = record['id']?.toString() ?? '';
+          if (id.isEmpty || nextBookPayloads.containsKey(id)) continue;
+          final prevPayload = prevBookPayloads[id];
+          final prevRel = prevPayload?['relativePath']?.toString();
+          if (prevPayload != null &&
+              prevRel != null &&
+              remoteFilesByPath.containsKey(prevRel)) {
+            nextBookPayloads[id] = prevPayload;
+          }
+        }
+      }
+
       final nextFontPayloads = <String, Map<String, dynamic>>{};
-      if (!quotaPaused &&
-          !lowSpacePaused &&
-          desiredFontRel != null &&
+      if (desiredFontRel != null &&
           localFontFile != null &&
           localFontFingerprint != null) {
         final prevFont = prevFontPayloads[desiredFontRel];
@@ -630,7 +711,7 @@ class DataSafetyVaultService {
             prevFont['fingerprint'] == localFontFingerprint;
         if (fontUnchanged) {
           nextFontPayloads[desiredFontRel] = prevFont;
-        } else {
+        } else if (!quotaPaused && !lowSpacePaused) {
           final stagingFont = File(
             p.join(stagingDir.path, 'font_${DateTime.now().microsecondsSinceEpoch}_${p.basename(desiredFontRel)}'),
           );
@@ -665,6 +746,23 @@ class DataSafetyVaultService {
         }
       }
 
+      // Keep only books that either succeeded, retain a prior remote payload,
+      // or carry legacy chapters so incomplete uploads never create ghost books.
+      final persistedBooks = desiredBooks.where((record) {
+        final id = record['id']?.toString() ?? '';
+        if (nextBookPayloads.containsKey(id)) return true;
+        final state = desiredStates[id];
+        return state != null && state['legacyChapters'] is String;
+      }).toList(growable: false);
+      final persistedIds = {
+        for (final r in persistedBooks)
+          if (r['id'] != null) r['id'].toString(),
+      };
+      final persistedStates = <String, Map<String, dynamic>>{
+        for (final e in desiredStates.entries)
+          if (persistedIds.contains(e.key)) e.key: e.value,
+      };
+
       final manifestPayload = <String, dynamic>{
         'schemaVersion': _schemaVersion,
         'appVersion': await _resolveAppVersion(),
@@ -677,8 +775,8 @@ class DataSafetyVaultService {
         ),
         'shelfGroups': normalGroups,
         'privateShelfGroups': privateGroups,
-        'books': desiredBooks,
-        'states': desiredStates,
+        'books': persistedBooks,
+        'states': persistedStates,
         'bookPayloads': nextBookPayloads,
         'fontPayloads': nextFontPayloads,
       };
@@ -734,7 +832,7 @@ class DataSafetyVaultService {
         : const [];
     var privateCount = 0;
     for (final item in rawBooks) {
-      if (item is Map && item['isPrivate'] == true) privateCount++;
+      if (item is Map && _isPrivateBookRecord(item)) privateCount++;
     }
     var noteCount = 0;
     var bookmarkCount = 0;
@@ -844,23 +942,38 @@ class DataSafetyVaultService {
           toToken: false,
         ) as Map,
       );
-      await _storage.saveSettings(ReaderSettings.fromJson(rewritten));
+      var parsedSettings = ReaderSettings.fromJson(rewritten);
+      final restoredFontPath = parsedSettings.importedFontPath;
+      if (restoredFontPath != null &&
+          restoredFontPath.isNotEmpty &&
+          !await File(restoredFontPath).exists()) {
+        parsedSettings = parsedSettings.copyWith(
+          fontFamily: ReaderSettings.systemFontFamily,
+          clearImportedFont: true,
+        );
+      }
+      await _storage.saveSettings(parsedSettings);
     }
 
     if (manifest['shelfGroups'] is List) {
       final mergedNormal = normalizeBookGroups([
         ...(await _storage.getShelfGroups(private: false)),
         ...(manifest['shelfGroups'] as List).map((e) => e.toString()),
-      ]);
+      ], maxGroups: 64);
       await _storage.saveShelfGroups(mergedNormal, private: false);
     }
     if (includePrivate && manifest['privateShelfGroups'] is List) {
       final mergedPrivate = normalizeBookGroups([
         ...(await _storage.getShelfGroups(private: true)),
         ...(manifest['privateShelfGroups'] as List).map((e) => e.toString()),
-      ]);
+      ], maxGroups: 64);
       await _storage.saveShelfGroups(mergedPrivate, private: true);
     }
+
+    final existingById = <String, Map<String, dynamic>>{
+      for (final r in await _storage.getAllBookMetadataRecords())
+        if ((r['id']?.toString() ?? '').isNotEmpty) r['id'].toString(): r,
+    };
 
     var restoredBooks = 0;
     var updatedBooks = 0;
@@ -869,52 +982,96 @@ class DataSafetyVaultService {
 
     for (final rawItem in rawBooks) {
       if (rawItem is! Map) continue;
-      final isPrivate = rawItem['isPrivate'] == true;
+      final isPrivate = _isPrivateBookRecord(rawItem);
       if (isPrivate && !includePrivate) continue;
       final id = rawItem['id']?.toString() ?? '';
       if (id.isEmpty) continue;
 
-      final payload = payloads[id];
-      final relPath = payload?['relativePath']?.toString();
-      final expectedSha = payload?['sha256']?.toString();
-      if (relPath != null && relPath.isNotEmpty) {
-        String? stagedZip;
-        try {
-          stagedZip = await StorageVaultChannel.readVaultFileToCache(
-            treeUri: config.treeUri!,
-            relativePath: relPath,
-            maxBytes: kMaxSingleArchiveEntryBytes,
+      final record = Map<String, dynamic>.from(
+        _rewritePathsInJson(rawItem, appRoot: appRoot, toToken: false) as Map,
+      );
+      final alreadyLocal = existingIds.contains(id);
+      var needsPayloadUnpack = !alreadyLocal;
+      if (alreadyLocal) {
+        // Only heal missing payload files on an existing local book; never
+        // overwrite an intact local book's edited chapters or metadata.
+        final isPdf = record['format'] == 'pdf';
+        if (isPdf) {
+          final src = existingById[id]?['sourcePath']?.toString() ?? '';
+          needsPayloadUnpack = src.isEmpty || !await File(src).exists();
+        } else {
+          final bookDir = await _storage.chapterDirectory(id);
+          final legacyFile = File(
+            p.join(appRoot, 'books', '${p.basename(bookDir.path)}.json'),
           );
-          if (stagedZip != null) {
-            final zipFile = File(stagedZip);
-            if (expectedSha != null && expectedSha.isNotEmpty) {
-              final actualSha = (await sha256.bind(zipFile.openRead()).first)
-                  .toString();
-              if (actualSha != expectedSha) {
-                throw FormatException('书籍「${rawItem['title'] ?? id}」守护文件校验失败');
-              }
-            }
-            await _unpackBookArchiveInIsolate(
-              zipPath: stagedZip,
-              appRoot: appRoot,
+          needsPayloadUnpack =
+              !await File(p.join(bookDir.path, 'manifest.json')).exists() &&
+              !await legacyFile.exists();
+        }
+      }
+
+      if (needsPayloadUnpack) {
+        final payload = payloads[id];
+        final relPath = payload?['relativePath']?.toString();
+        final expectedSha = payload?['sha256']?.toString();
+        if (relPath != null && relPath.isNotEmpty) {
+          String? stagedZip;
+          try {
+            stagedZip = await StorageVaultChannel.readVaultFileToCache(
+              treeUri: config.treeUri!,
+              relativePath: relPath,
+              maxBytes: kMaxSingleArchiveEntryBytes,
             );
-          }
-        } finally {
-          if (stagedZip != null) {
-            final f = File(stagedZip);
-            if (await f.exists()) await f.delete();
+            if (stagedZip != null) {
+              final zipFile = File(stagedZip);
+              if (expectedSha != null && expectedSha.isNotEmpty) {
+                final actualSha =
+                    (await sha256.bind(zipFile.openRead()).first).toString();
+                if (actualSha != expectedSha) {
+                  throw FormatException(
+                    '书籍「${rawItem['title'] ?? id}」守护文件校验失败',
+                  );
+                }
+              }
+              await _unpackBookArchiveInIsolate(
+                zipPath: stagedZip,
+                appRoot: appRoot,
+              );
+            }
+          } finally {
+            if (stagedZip != null) {
+              final f = File(stagedZip);
+              if (await f.exists()) await f.delete();
+            }
           }
         }
       }
 
       _storage.clearDeletedBookMarker(id);
-      final record = Map<String, dynamic>.from(
-        _rewritePathsInJson(rawItem, appRoot: appRoot, toToken: false) as Map,
-      );
-      await _storage.upsertRestoredBookRecord(record);
-      if (existingIds.contains(id)) {
+      if (alreadyLocal) {
+        // Non-destructively merge shelf groups while preserving local title/edits.
+        final localRecord = existingById[id];
+        if (localRecord != null) {
+          final localGroups = localRecord['groups'] is List
+              ? (localRecord['groups'] as List).map((e) => e.toString())
+              : const <String>[];
+          final incomingGroups = record['groups'] is List
+              ? (record['groups'] as List).map((e) => e.toString())
+              : const <String>[];
+          final mergedGroups = normalizeBookGroups([
+            ...localGroups,
+            ...incomingGroups,
+          ]);
+          if (mergedGroups.length != localGroups.length) {
+            await _storage.upsertRestoredBookRecord(<String, dynamic>{
+              ...localRecord,
+              'groups': mergedGroups,
+            });
+          }
+        }
         updatedBooks++;
       } else {
+        await _storage.upsertRestoredBookRecord(record);
         restoredBooks++;
       }
 
@@ -925,6 +1082,8 @@ class DataSafetyVaultService {
       mergedNotes += counts.notes;
       mergedBookmarks += counts.bookmarks;
     }
+
+    resetImportedResourceCache();
 
     return VaultRestoreReport(
       restoredBooks: restoredBooks,
@@ -1087,13 +1246,17 @@ class DataSafetyVaultService {
     var addedBookmarks = 0;
 
     if (state['progress'] is Map) {
-      final incoming = ReadingProgress.fromJson(
-        Map<String, dynamic>.from(state['progress'] as Map),
-      );
-      final current = await _storage.getProgress(bookId);
-      if (current == null ||
-          incoming.lastReadDate.isAfter(current.lastReadDate)) {
-        await _storage.saveProgress(incoming);
+      try {
+        final incomingMap = Map<String, dynamic>.from(state['progress'] as Map)
+          ..['bookId'] = bookId;
+        final incoming = ReadingProgress.fromJson(incomingMap);
+        final current = await _storage.getProgress(bookId);
+        if (current == null ||
+            incoming.lastReadDate.isAfter(current.lastReadDate)) {
+          await _storage.saveProgress(incoming);
+        }
+      } on Object {
+        // Ignore malformed progress entries during restore.
       }
     }
 
@@ -1108,7 +1271,10 @@ class DataSafetyVaultService {
       };
       for (final raw in state['notes'] as List) {
         if (raw is! Map) continue;
-        final note = ReaderNote.fromJson(Map<String, dynamic>.from(raw));
+        final note = ReaderNote.fromJson(
+          Map<String, dynamic>.from(raw),
+          fallbackBookId: bookId,
+        );
         if (note == null) continue;
         final existing = byId[note.id];
         if (existing == null) {
@@ -1156,16 +1322,22 @@ class DataSafetyVaultService {
 
     if (isPdf && pageCount > 0) {
       if (state['pdfProgress'] is Map) {
-        final incoming = PdfReadingProgress.fromJson(
-          Map<String, dynamic>.from(state['pdfProgress'] as Map),
-        );
-        final current = await _storage.getPdfProgress(
-          bookId,
-          pageCount: pageCount,
-        );
-        if (current == null ||
-            incoming.lastReadDate.isAfter(current.lastReadDate)) {
-          await _storage.savePdfProgress(incoming);
+        try {
+          final incomingMap =
+              Map<String, dynamic>.from(state['pdfProgress'] as Map)
+                ..['bookId'] = bookId
+                ..putIfAbsent('pageCount', () => pageCount);
+          final incoming = PdfReadingProgress.fromJson(incomingMap);
+          final current = await _storage.getPdfProgress(
+            bookId,
+            pageCount: pageCount,
+          );
+          if (current == null ||
+              incoming.lastReadDate.isAfter(current.lastReadDate)) {
+            await _storage.savePdfProgress(incoming);
+          }
+        } on Object {
+          // Ignore malformed PDF progress entries during restore.
         }
       }
       if (state['pdfBookmarks'] is List) {
@@ -1212,13 +1384,16 @@ class DataSafetyVaultService {
       'rev:${raw['contentRevision'] ?? 0}',
       'title:${raw['title'] ?? ''}',
       'author:${raw['author'] ?? ''}',
-      'priv:${raw['isPrivate'] == true}',
+      'priv:${_isPrivateBookRecord(raw)}',
     ];
-    if (await bookDir.exists()) {
+    Future<void> addDirectoryStats(String tag, Directory dir) async {
+      if (!await dir.exists()) return;
       final entities = <File>[];
-      await for (final entity in bookDir.list(recursive: true, followLinks: false)) {
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
-        final rel = p.posix.joinAll(p.split(p.relative(entity.path, from: bookDir.path)));
+        final rel = p.posix.joinAll(
+          p.split(p.relative(entity.path, from: dir.path)),
+        );
         if (_isTransientArtifact(rel)) continue;
         entities.add(entity);
       }
@@ -1226,7 +1401,21 @@ class DataSafetyVaultService {
       for (final file in entities) {
         final stat = await file.stat();
         parts.add(
-          '${p.relative(file.path, from: bookDir.path)}:${stat.size}:${stat.modified.millisecondsSinceEpoch}',
+          '$tag:${p.relative(file.path, from: dir.path)}:${stat.size}:${stat.modified.millisecondsSinceEpoch}',
+        );
+      }
+    }
+
+    if (await bookDir.exists()) {
+      await addDirectoryStats('book', bookDir);
+    } else {
+      final legacyFile = File(
+        p.join(appRoot, 'books', '${p.basename(bookDir.path)}.json'),
+      );
+      if (await legacyFile.exists()) {
+        final stat = await legacyFile.stat();
+        parts.add(
+          'legacy:${stat.size}:${stat.modified.millisecondsSinceEpoch}',
         );
       }
     }
@@ -1239,6 +1428,27 @@ class DataSafetyVaultService {
         if (await f.exists()) {
           final stat = await f.stat();
           parts.add('$key:${stat.size}:${stat.modified.millisecondsSinceEpoch}');
+        } else if (key == 'sourcePath') {
+          await addDirectoryStats('srcDir', Directory(path));
+        }
+      }
+    }
+    final embeddedFonts = raw['embeddedFonts'];
+    if (embeddedFonts is Map) {
+      final fontEntries = embeddedFonts.entries.toList()
+        ..sort((a, b) => a.key.toString().compareTo(b.key.toString()));
+      for (final entry in fontEntries) {
+        final path = entry.value?.toString();
+        if (path != null &&
+            path.isNotEmpty &&
+            p.isWithin(appRoot, p.normalize(path))) {
+          final f = File(path);
+          if (await f.exists()) {
+            final stat = await f.stat();
+            parts.add(
+              'font:${entry.key}:${stat.size}:${stat.modified.millisecondsSinceEpoch}',
+            );
+          }
         }
       }
     }
@@ -1252,9 +1462,12 @@ class DataSafetyVaultService {
     } on Object {
       // Fallback version string if unavailable.
     }
-    return '0.8.2';
+    return '0.8.11';
   }
 }
+
+bool _isPrivateBookRecord(Map<dynamic, dynamic> raw) =>
+    raw['private'] == true || raw['isPrivate'] == true;
 
 Map<String, Map<String, dynamic>> _readPayloadIndex(Object? raw) {
   if (raw is! Map) return const {};
@@ -1326,8 +1539,10 @@ Future<void> _packBookArchiveInIsolate({
   required String zipPath,
   required String appRoot,
   required String bookDirPath,
+  required String legacyBookJsonPath,
   required String? sourcePath,
   required String? coverPath,
+  required List<String> embeddedFontPaths,
   required String tokenizedMetaJson,
 }) {
   return Isolate.run(() async {
@@ -1348,17 +1563,34 @@ Future<void> _packBookArchiveInIsolate({
       }
     }
 
-    final bookDir = Directory(bookDirPath);
-    if (bookDir.existsSync()) {
-      for (final entity in bookDir.listSync(recursive: true, followLinks: false)) {
+    void queueDirectory(Directory dir) {
+      if (!dir.existsSync()) return;
+      final normalizedDir = p.normalize(dir.path);
+      if (!p.isWithin(normalizedRoot, normalizedDir)) return;
+      for (final entity in dir.listSync(recursive: true, followLinks: false)) {
         if (entity is File) queueFile(entity);
       }
     }
+
+    final bookDir = Directory(bookDirPath);
+    if (bookDir.existsSync()) {
+      queueDirectory(bookDir);
+    } else {
+      queueFile(File(legacyBookJsonPath));
+    }
     if (sourcePath != null && sourcePath.isNotEmpty) {
-      queueFile(File(sourcePath));
+      final sourceFile = File(sourcePath);
+      if (sourceFile.existsSync()) {
+        queueFile(sourceFile);
+      } else {
+        queueDirectory(Directory(sourcePath));
+      }
     }
     if (coverPath != null && coverPath.isNotEmpty) {
       queueFile(File(coverPath));
+    }
+    for (final fontPath in embeddedFontPaths) {
+      queueFile(File(fontPath));
     }
 
     final encoder = ZipFileEncoder();
@@ -1414,13 +1646,12 @@ Future<void> _unpackBookArchiveInIsolate({
         if (dest == null) continue;
         dest.parent.createSync(recursive: true);
 
-        final out = OutputFileStream(dest.path);
+        final out = BoundedArchiveFileOutput(dest.path, budget: budget);
         try {
           entry.writeContent(out, freeMemory: true);
         } finally {
           out.closeSync();
         }
-        budget.recordExtractedBytes(dest.lengthSync());
 
         final lower = entry.name.toLowerCase();
         if (lower.endsWith('.json')) {
@@ -1438,21 +1669,24 @@ Future<void> _unpackBookArchiveInIsolate({
               final idx = entry.name.indexOf(marker);
               final bookPrefix = entry.name.substring(0, idx);
               final fileName = entry.name.substring(idx + marker.length);
-              if (fileName == 'manifest.json') {
-                manifestDirs.add(bookPrefix);
-              } else {
-                modifiedChapters.putIfAbsent(
-                  bookPrefix,
-                  () => <String, ({int bytes, String sha256})>{},
-                )[fileName] = (
-                  bytes: bytes.length,
-                  sha256: sha256.convert(bytes).toString(),
-                );
-              }
+              modifiedChapters.putIfAbsent(
+                bookPrefix,
+                () => <String, ({int bytes, String sha256})>{},
+              )[fileName] = (
+                bytes: bytes.length,
+                sha256: sha256.convert(bytes).toString(),
+              );
             }
-          } else if (entry.name.startsWith('books/') &&
-              entry.name.endsWith('/chapters/manifest.json')) {
-            manifestDirs.add(entry.name.substring(0, entry.name.indexOf('/chapters/')));
+          }
+          if (entry.name.startsWith('books/') &&
+              entry.name.endsWith('/manifest.json')) {
+            final bookPrefix = entry.name.substring(
+              0,
+              entry.name.length - '/manifest.json'.length,
+            );
+            if (!bookPrefix.contains('/chapters')) {
+              manifestDirs.add(bookPrefix);
+            }
           }
         }
       }
@@ -1461,7 +1695,7 @@ Future<void> _unpackBookArchiveInIsolate({
         final updates = modifiedChapters[bookPrefix]!;
         if (updates.isEmpty && !manifestDirs.contains(bookPrefix)) continue;
         final manifestFile = _resolveSafeAppDest(
-          '$bookPrefix/chapters/manifest.json',
+          '$bookPrefix/manifest.json',
           normalizedRoot,
         );
         if (manifestFile == null || !manifestFile.existsSync()) continue;
@@ -1480,7 +1714,9 @@ Future<void> _unpackBookArchiveInIsolate({
           }
         }
         if (changed) {
-          manifestFile.writeAsStringSync(jsonEncode(decoded), flush: true);
+          final tmp = File('${manifestFile.path}.tmp');
+          tmp.writeAsStringSync(jsonEncode(decoded), flush: true);
+          tmp.renameSync(manifestFile.path);
         }
       }
     } finally {

@@ -323,20 +323,22 @@ class PrivateLockOverlay extends StatelessWidget {
     return ListenableBuilder(
       listenable: gate,
       builder: (context, _) {
-        if (!gate.locked) return child;
-        final colors =
-            gate.colors ??
-            AppTheme.getReaderTheme(
-              ReaderThemeMode.system,
-              systemBrightness: MediaQuery.platformBrightnessOf(context),
-            );
-        final lock = gate._lock ?? PrivateShelfLock();
-        final danger = AppOverlayTheme.danger(colors);
+        final locked = gate.locked;
+        final colors = locked
+            ? (gate.colors ??
+                  AppTheme.getReaderTheme(
+                    ReaderThemeMode.system,
+                    systemBrightness: MediaQuery.platformBrightnessOf(context),
+                  ))
+            : null;
+        final lock = locked ? (gate._lock ?? PrivateShelfLock()) : null;
+        final danger = colors != null ? AppOverlayTheme.danger(colors) : null;
         return Stack(
           fit: StackFit.expand,
           children: [
             child,
-            Positioned.fill(
+            if (locked && colors != null && lock != null && danger != null)
+              Positioned.fill(
               child: PopScope<void>(
                 canPop: false,
                 child: AnnotatedRegion<SystemUiOverlayStyle>(

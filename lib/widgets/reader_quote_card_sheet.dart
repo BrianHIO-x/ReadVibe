@@ -122,7 +122,7 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
       if (saved) {
         AppToast.success(context, '金句卡片已保存', colors: widget.colors);
       } else {
-        AppToast.show(context, '已取消保存', colors: widget.colors);
+        AppToast.info(context, '已取消保存', colors: widget.colors);
       }
     } on Object catch (error) {
       if (mounted) {
@@ -178,136 +178,154 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
               ),
               Divider(height: 1, color: colors.border),
               Flexible(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.xl,
-                    AppSpacing.md,
-                    AppSpacing.xl,
-                    AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 360),
-                          child: RepaintBoundary(
-                            key: _cardBoundaryKey,
-                            child: AnimatedSwitcher(
-                              duration: AppMotion.tabSwitch,
-                              switchInCurve: AppMotion.controlCurve,
-                              switchOutCurve: Curves.easeInCubic,
-                              child: KeyedSubtree(
-                                key: ValueKey<String>(
-                                  '${_template.name}_${_includeNote}_$_includeChapter',
-                                ),
-                                child: _QuoteCardCanvas(
-                                  template: _template,
-                                  bookTitle: widget.bookTitle,
-                                  author: widget.author,
-                                  note: widget.note,
-                                  includeNote:
-                                      _includeNote && widget.note.hasContent,
-                                  includeChapter: _includeChapter,
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      AppSpacing.xl,
+                      AppSpacing.md,
+                      AppSpacing.xl,
+                      AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 360),
+                            child: MediaQuery(
+                              data: MediaQuery.of(context).copyWith(
+                                textScaler: TextScaler.noScaling,
+                              ),
+                              child: RepaintBoundary(
+                                key: _cardBoundaryKey,
+                                child: AnimatedSwitcher(
+                                  duration: AppMotion.tabSwitch,
+                                  switchInCurve: AppMotion.controlCurve,
+                                  switchOutCurve: Curves.easeInCubic,
+                                  child: KeyedSubtree(
+                                    key: ValueKey<String>(
+                                      '${_template.name}_${_includeNote}_$_includeChapter',
+                                    ),
+                                    child: _QuoteCardCanvas(
+                                      template: _template,
+                                      bookTitle: widget.bookTitle,
+                                      author: widget.author,
+                                      note: widget.note,
+                                      includeNote:
+                                          _includeNote && widget.note.hasContent,
+                                      includeChapter: _includeChapter,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: AppSpacing.lg),
-                      Wrap(
-                        spacing: AppSpacing.sm,
-                        runSpacing: AppSpacing.xs,
-                        children: [
-                          for (final tmpl in QuoteCardTemplate.values)
+                        const SizedBox(height: AppSpacing.lg),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          runSpacing: AppSpacing.xs,
+                          children: [
+                            for (final tmpl in QuoteCardTemplate.values)
+                              AppChoicePill(
+                                label: tmpl.label,
+                                selected: _template == tmpl,
+                                colors: colors,
+                                onTap: () {
+                                  if (_saving) return;
+                                  setState(() => _template = tmpl);
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          children: [
+                            if (widget.note.hasContent)
+                              AppChoicePill(
+                                label: '包含想法批注',
+                                selected: _includeNote,
+                                showCheckmark: true,
+                                compact: true,
+                                colors: colors,
+                                onTap: () {
+                                  if (_saving) return;
+                                  setState(() => _includeNote = !_includeNote);
+                                },
+                              ),
                             AppChoicePill(
-                              label: tmpl.label,
-                              selected: _template == tmpl,
-                              colors: colors,
-                              onTap: () => setState(() => _template = tmpl),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Wrap(
-                        spacing: AppSpacing.sm,
-                        children: [
-                          if (widget.note.hasContent)
-                            AppChoicePill(
-                              label: '包含想法批注',
-                              selected: _includeNote,
+                              label: widget.note.isPdf ? '显示页码' : '显示章节',
+                              selected: _includeChapter,
                               showCheckmark: true,
                               compact: true,
                               colors: colors,
-                              onTap: () =>
-                                  setState(() => _includeNote = !_includeNote),
+                              onTap: () {
+                                if (_saving) return;
+                                setState(
+                                  () => _includeChapter = !_includeChapter,
+                                );
+                              },
                             ),
-                          AppChoicePill(
-                            label: widget.note.isPdf ? '显示页码' : '显示章节',
-                            selected: _includeChapter,
-                            showCheckmark: true,
-                            compact: true,
-                            colors: colors,
-                            onTap: () => setState(
-                              () => _includeChapter = !_includeChapter,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.lg),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 3,
-                            child: OutlinedButton.icon(
-                              onPressed: _saving ? null : _copyText,
-                              icon: const Icon(Icons.copy_rounded, size: 18),
-                              label: const Text(
-                                '复制文本',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              style: AppButtonStyles.outlinedOverride(
-                                colors,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 12,
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: OutlinedButton.icon(
+                                onPressed: _saving ? null : _copyText,
+                                icon: const Icon(Icons.copy_rounded, size: 18),
+                                label: const Text(
+                                  '复制文本',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                style: AppButtonStyles.outlinedOverride(
+                                  colors,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 12,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: AppSpacing.md),
-                          Expanded(
-                            flex: 4,
-                            child: FilledButton.icon(
-                              onPressed: _saving ? null : _saveImage,
-                              icon: _saving
-                                  ? SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: colors.accent.computeLuminance() >
-                                                0.35
-                                            ? colors.background
-                                            : Colors.white,
+                            const SizedBox(width: AppSpacing.md),
+                            Expanded(
+                              flex: 4,
+                              child: FilledButton.icon(
+                                onPressed: _saving ? null : _saveImage,
+                                icon: _saving
+                                    ? SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: colors.accent.computeLuminance() >
+                                                  0.35
+                                              ? colors.background
+                                              : Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.download_rounded,
+                                        size: 18,
                                       ),
-                                    )
-                                  : const Icon(
-                                      Icons.download_rounded,
-                                      size: 18,
-                                    ),
-                              label: Text(
-                                _saving ? '正在生成…' : '保存图片 (.png)',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                label: Text(
+                                  _saving ? '正在生成…' : '保存图片 (.png)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

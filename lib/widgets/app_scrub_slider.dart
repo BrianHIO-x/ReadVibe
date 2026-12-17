@@ -70,7 +70,9 @@ class AppScrubSlider extends StatefulWidget {
 class _AppScrubSliderState extends State<AppScrubSlider>
     with SingleTickerProviderStateMixin {
   static const _horizontalPad = 10.0;
-  static const _hitHeight = 36.0;
+  static const _hitHeight = 44.0;
+  static const _minHapticIntervalMs = 36;
+  static const _minHapticTravelDp = 6.0;
 
   late final AnimationController _activeController;
   final LayerLink _railLink = LayerLink();
@@ -79,7 +81,10 @@ class _AppScrubSliderState extends State<AppScrubSlider>
   bool _horizontalDragActive = false;
   double? _dragFraction;
   int? _dragValue;
+  int? _initialValueBeforeDrag;
   double _lastRailWidth = 240.0;
+  int _lastHapticMs = 0;
+  double _lastHapticDx = double.nan;
 
   int get _span => math.max(1, widget.max - widget.min);
 
@@ -151,7 +156,17 @@ class _AppScrubSliderState extends State<AppScrubSlider>
       _dragValue = nextValue;
     });
     if (nextValue != prevValue) {
-      HapticFeedback.selectionClick();
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final atEndpoint = nextValue == widget.min || nextValue == widget.max;
+      final enoughTime = nowMs - _lastHapticMs >= _minHapticIntervalMs;
+      final enoughTravel =
+          _lastHapticDx.isNaN ||
+          (localDx - _lastHapticDx).abs() >= _minHapticTravelDp;
+      if (atEndpoint || (enoughTime && enoughTravel)) {
+        _lastHapticMs = nowMs;
+        _lastHapticDx = localDx;
+        HapticFeedback.selectionClick();
+      }
       widget.onChanged(nextValue);
     }
     _calloutEntry?.markNeedsBuild();
@@ -162,6 +177,8 @@ class _AppScrubSliderState extends State<AppScrubSlider>
     _lastRailWidth = railWidth;
     if (!_dragging) {
       _dragging = true;
+      _initialValueBeforeDrag = widget.value;
+      _lastHapticDx = double.nan;
       widget.onChangeStart?.call();
       _ensureCalloutOverlay();
       _setActive(true);
@@ -183,9 +200,26 @@ class _AppScrubSliderState extends State<AppScrubSlider>
       _horizontalDragActive = false;
       _dragFraction = null;
       _dragValue = null;
+      _initialValueBeforeDrag = null;
     });
     _setActive(false);
     widget.onChangeEnd?.call(committed);
+  }
+
+  void _handleDragCancel() {
+    if (!_dragging) return;
+    final restored = _initialValueBeforeDrag;
+    setState(() {
+      _dragging = false;
+      _horizontalDragActive = false;
+      _dragFraction = null;
+      _dragValue = null;
+      _initialValueBeforeDrag = null;
+    });
+    _setActive(false);
+    if (restored != null) {
+      widget.onChanged(restored);
+    }
   }
 
   void _handleTapCancel() {
@@ -194,14 +228,7 @@ class _AppScrubSliderState extends State<AppScrubSlider>
     // the callout smoothly alive without flicker.
     Future<void>.microtask(() {
       if (!mounted || _horizontalDragActive || !_dragging) return;
-      final committed = _dragValue ?? widget.value;
-      setState(() {
-        _dragging = false;
-        _dragFraction = null;
-        _dragValue = null;
-      });
-      _setActive(false);
-      widget.onChangeEnd?.call(committed);
+      _handleDragCancel();
     });
   }
 
@@ -369,7 +396,7 @@ class _AppScrubSliderState extends State<AppScrubSlider>
     return Semantics(
       slider: true,
       enabled: interactive,
-      value: '${displayValue + 1}',
+      value: widget.calloutTitleBuilder?.call(displayValue) ?? '$displayValue',
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth.isFinite
@@ -378,49 +405,52 @@ class _AppScrubSliderState extends State<AppScrubSlider>
           _lastRailWidth = width;
           return CompositedTransformTarget(
             link: _railLink,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onHorizontalDragDown: interactive
-                  ? (d) => _handleDown(d.localPosition.dx, width)
-                  : null,
-              onHorizontalDragStart: interactive
-                  ? (d) {
-                      _horizontalDragActive = true;
-                      _handleDown(d.localPosition.dx, width);
-                    }
-                  : null,
-              onHorizontalDragUpdate: interactive
-                  ? (d) => _handleMove(d.localPosition.dx, width)
-                  : null,
-              onHorizontalDragEnd: interactive
-                  ? (_) => _handleCommitEnd()
-                  : null,
-              onHorizontalDragCancel: interactive ? _handleTapCancel : null,
-              onTapDown: interactive
-                  ? (d) => _handleDown(d.localPosition.dx, width)
-                  : null,
-              onTapUp: interactive ? (_) => _handleCommitEnd() : null,
-              onTapCancel: interactive ? _handleTapCancel : null,
-              child: SizedBox(
-                height: _hitHeight,
-                width: width,
-                child: AnimatedBuilder(
-                  animation: _activeController,
-                  builder: (context, _) {
-                    final active = _activeController.value.clamp(0.0, 1.3);
-                    return CustomPaint(
-                      painter: _ScrubRailPainter(
-                        fraction: fraction,
-                        active: active,
-                        enabled: interactive,
-                        horizontalPad: _horizontalPad,
-                        activeColor: activeColor,
-                        inactiveColor: inactiveColor,
-                        thumbColor: thumbColor,
-                        isDark: dark,
-                      ),
-                    );
-                  },
+            child: Listener(
+              onPointerCancel: interactive ? (_) => _handleDragCancel() : null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragDown: interactive
+                    ? (d) => _handleDown(d.localPosition.dx, width)
+                    : null,
+                onHorizontalDragStart: interactive
+                    ? (d) {
+                        _horizontalDragActive = true;
+                        _handleDown(d.localPosition.dx, width);
+                      }
+                    : null,
+                onHorizontalDragUpdate: interactive
+                    ? (d) => _handleMove(d.localPosition.dx, width)
+                    : null,
+                onHorizontalDragEnd: interactive
+                    ? (_) => _handleCommitEnd()
+                    : null,
+                onHorizontalDragCancel: interactive ? _handleDragCancel : null,
+                onTapDown: interactive
+                    ? (d) => _handleDown(d.localPosition.dx, width)
+                    : null,
+                onTapUp: interactive ? (_) => _handleCommitEnd() : null,
+                onTapCancel: interactive ? _handleTapCancel : null,
+                child: SizedBox(
+                  height: _hitHeight,
+                  width: width,
+                  child: AnimatedBuilder(
+                    animation: _activeController,
+                    builder: (context, _) {
+                      final active = _activeController.value.clamp(0.0, 1.3);
+                      return CustomPaint(
+                        painter: _ScrubRailPainter(
+                          fraction: fraction,
+                          active: active,
+                          enabled: interactive,
+                          horizontalPad: _horizontalPad,
+                          activeColor: activeColor,
+                          inactiveColor: inactiveColor,
+                          thumbColor: thumbColor,
+                          isDark: dark,
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -524,7 +554,9 @@ class _ScrubRailPainter extends CustomPainter {
       oldDelegate.fraction != fraction ||
       oldDelegate.active != active ||
       oldDelegate.enabled != enabled ||
+      oldDelegate.horizontalPad != horizontalPad ||
       oldDelegate.activeColor != activeColor ||
       oldDelegate.inactiveColor != inactiveColor ||
-      oldDelegate.thumbColor != thumbColor;
+      oldDelegate.thumbColor != thumbColor ||
+      oldDelegate.isDark != isDark;
 }

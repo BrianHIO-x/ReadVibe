@@ -17,6 +17,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.Charset
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 private class DocIsDocxException : RuntimeException()
 
@@ -37,29 +38,33 @@ class DocExtractorHandler(private val activity: Activity, messenger: BinaryMesse
                 result.error("DOC_PATH_INVALID", "DOC 文件路径无效", null)
                 return@setMethodCallHandler
             }
-            executor.execute {
-                try {
-                    val document = extractLegacyDoc(filePath)
-                    if (!disposed) {
-                        activity.runOnUiThread { result.success(document) }
-                    }
-                } catch (_: DocIsDocxException) {
-                    if (!disposed) {
+            try {
+                executor.execute {
+                    try {
+                        val document = extractLegacyDoc(filePath)
                         activity.runOnUiThread {
-                            result.error("DOC_IS_DOCX", "文档实际为 DOCX 格式", null)
+                            if (!disposed) result.success(document)
                         }
-                    }
-                } catch (error: Throwable) {
-                    if (!disposed) {
+                    } catch (_: DocIsDocxException) {
                         activity.runOnUiThread {
-                            result.error(
-                                "DOC_PARSE_FAILED",
-                                friendlyDocError(error),
-                                null,
-                            )
+                            if (!disposed) {
+                                result.error("DOC_IS_DOCX", "文档实际为 DOCX 格式", null)
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        activity.runOnUiThread {
+                            if (!disposed) {
+                                result.error(
+                                    "DOC_PARSE_FAILED",
+                                    friendlyDocError(error),
+                                    null,
+                                )
+                            }
                         }
                     }
                 }
+            } catch (_: RejectedExecutionException) {
+                result.error("DOC_PARSE_FAILED", "文档解析服务已关闭", null)
             }
         }
     }
@@ -205,14 +210,26 @@ class DocExtractorHandler(private val activity: Activity, messenger: BinaryMesse
         var skipFallbackChars = 0
         while (i < bytes.size) {
             val ch = bytes[i].toInt() and 0xff
-            if (skipFallbackChars > 0 && ch != '\\'.code && ch != '{'.code && ch != '}'.code) {
-                skipFallbackChars--
-                if (ch != '\r'.code && ch != '\n'.code) {
+            if (ch == '\r'.code || ch == '\n'.code) {
+                i++
+                continue
+            }
+            if (skipFallbackChars > 0) {
+                if (ch == '\\'.code && i + 3 < bytes.size &&
+                    (bytes[i + 1].toInt() and 0xff) == '\''.code
+                ) {
+                    val h1 = Character.digit(bytes[i + 2].toInt().toChar(), 16)
+                    val h2 = Character.digit(bytes[i + 3].toInt().toChar(), 16)
+                    if (h1 >= 0 && h2 >= 0) {
+                        skipFallbackChars--
+                        i += 4
+                        continue
+                    }
+                } else if (ch != '\\'.code && ch != '{'.code && ch != '}'.code) {
+                    skipFallbackChars--
                     i++
                     continue
                 }
-                i++
-                continue
             }
             when (ch) {
                 '{'.code -> {
@@ -322,15 +339,61 @@ class DocExtractorHandler(private val activity: Activity, messenger: BinaryMesse
         return out.toString()
     }
 
+    private fun decodeHtmlBytes(bytes: ByteArray): String {
+        val probeLen = minOf(bytes.size, 4096)
+        val asciiProbe = String(bytes, 0, probeLen, Charsets.ISO_8859_1).lowercase()
+        val charsetMatch = Regex("""charset\s*=\s*["']?([a-z0-9_\-]+)""").find(asciiProbe)
+        val declared = charsetMatch?.groupValues?.getOrNull(1)
+        if (declared != null) {
+            val resolved = when (declared) {
+                "gb2312", "gbk", "gb18030", "x-gbk" -> Charset.forName("GB18030")
+                "big5" -> Charset.forName("Big5")
+                else -> runCatching { Charset.forName(declared) }.getOrNull()
+            }
+            if (resolved != null) return String(bytes, resolved)
+        }
+        val utf8 = String(bytes, Charsets.UTF_8)
+        return if (!utf8.contains('\uFFFD')) utf8 else String(bytes, Charset.forName("GB18030"))
+    }
+
+    private fun stripHtmlBlockTag(source: String, tag: String): String {
+        val lower = source.lowercase()
+        val openNeedle = "<$tag"
+        val closeNeedle = "</$tag>"
+        val out = StringBuilder(source.length)
+        var cursor = 0
+        while (cursor < source.length) {
+            val start = lower.indexOf(openNeedle, cursor)
+            if (start < 0) {
+                out.append(source, cursor, source.length)
+                break
+            }
+            val afterTag = start + openNeedle.length
+            val isBoundary = afterTag < source.length &&
+                (source[afterTag].isWhitespace() || source[afterTag] == '>' || source[afterTag] == '/')
+            if (!isBoundary) {
+                out.append(source, cursor, afterTag)
+                cursor = afterTag
+                continue
+            }
+            out.append(source, cursor, start)
+            val closeIdx = lower.indexOf(closeNeedle, afterTag)
+            cursor = if (closeIdx >= 0) closeIdx + closeNeedle.length else source.length
+        }
+        return out.toString()
+    }
+
     private fun extractHtmlOrXmlText(bytes: ByteArray): String {
-        var raw = String(bytes, Charsets.UTF_8)
+        var raw = decodeHtmlBytes(bytes)
         val lower = raw.lowercase()
         if (lower.contains("mime-version:") && lower.contains("text/html")) {
             val htmlStart = lower.indexOf("<html")
             if (htmlStart >= 0) raw = raw.substring(htmlStart)
         }
+        for (hiddenTag in arrayOf("head", "style", "script", "xml")) {
+            raw = stripHtmlBlockTag(raw, hiddenTag)
+        }
         raw = raw
-            .replace(Regex("(?is)<(head|style|script|xml)\\b[^>]*>.*?</\\1>"), "")
             .replace(Regex("(?i)<(?:br|/?(?:p|div|tr|li|h[1-6]|w:p))\\b[^>]*>"), "\n")
             .replace(Regex("<[^>]+>"), "")
             .replace("&nbsp;", " ")

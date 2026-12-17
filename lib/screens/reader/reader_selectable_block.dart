@@ -226,7 +226,6 @@ class _RenderSelectionBands extends RenderProxyBox {
     Rect? widest;
     var left = 0.0;
     var right = 0.0;
-    var bottom = 0.0;
     void flush() {
       final line = widest;
       if (line != null) {
@@ -236,10 +235,11 @@ class _RenderSelectionBands extends RenderProxyBox {
 
     for (final rect in sorted) {
       final line = widest;
-      if (line != null && rect.center.dy < bottom) {
+      if (line != null &&
+          (rect.center.dy - line.center.dy).abs() <
+              (line.height > rect.height ? line.height : rect.height) * 0.55) {
         if (rect.left < left) left = rect.left;
         if (rect.right > right) right = rect.right;
-        if (rect.bottom > bottom) bottom = rect.bottom;
         if (rect.width > line.width) widest = rect;
         continue;
       }
@@ -247,7 +247,6 @@ class _RenderSelectionBands extends RenderProxyBox {
       widest = rect;
       left = rect.left;
       right = rect.right;
-      bottom = rect.bottom;
     }
     flush();
     return bands;

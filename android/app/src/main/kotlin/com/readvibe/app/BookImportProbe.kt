@@ -549,11 +549,34 @@ object BookImportProbe {
         return if (bytes.size < 64) pairs >= 1 else pairs >= 4
     }
 
+    internal fun openSafeExternalInputStream(context: Context, uri: Uri): java.io.InputStream? {
+        if (uri.scheme == "file") {
+            val rawPath = uri.path ?: throw SecurityException("外部文件路径无效")
+            val target = File(rawPath).canonicalFile
+            val blockedRoots = listOfNotNull(
+                runCatching { context.dataDir.canonicalPath }.getOrNull(),
+                runCatching { context.filesDir.canonicalPath }.getOrNull(),
+                runCatching { context.cacheDir.canonicalPath }.getOrNull(),
+                runCatching { context.codeCacheDir.canonicalPath }.getOrNull(),
+                "/data/data/${context.packageName}",
+                "/data/user",
+                "/proc",
+            )
+            for (root in blockedRoots) {
+                val normalized = root.trimEnd(File.separatorChar)
+                if (target.path == normalized ||
+                    target.path.startsWith("$normalized${File.separator}")
+                ) {
+                    throw SecurityException("禁止导入应用私有目录或系统受保护文件")
+                }
+            }
+            return FileInputStream(target)
+        }
+        return context.contentResolver.openInputStream(uri)
+    }
+
     private fun readHeaderBytes(context: Context, uri: Uri, count: Int): ByteArray {
-        val input = when (uri.scheme) {
-            "file" -> FileInputStream(File(requireNotNull(uri.path)))
-            else -> context.contentResolver.openInputStream(uri)
-        } ?: return ByteArray(0)
+        val input = openSafeExternalInputStream(context, uri) ?: return ByteArray(0)
         return input.use { stream ->
             val buffer = ByteArray(count)
             var offset = 0
@@ -610,16 +633,17 @@ object BookImportProbe {
             "${System.currentTimeMillis()}_${sequence}.$ext"
         }
         val target = File(directory, cacheName)
-        val input = when (uri.scheme) {
-            "file" -> FileInputStream(File(requireNotNull(uri.path)))
-            else -> context.contentResolver.openInputStream(uri)
-        } ?: error("系统未授予外部文件读取权限")
+        val input = openSafeExternalInputStream(context, uri)
+            ?: error("系统未授予外部文件读取权限")
         var copied = 0L
         try {
             input.use { source ->
                 FileOutputStream(target).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw java.io.InterruptedIOException("文件读取已取消")
+                        }
                         val count = source.read(buffer)
                         if (count < 0) break
                         copied += count

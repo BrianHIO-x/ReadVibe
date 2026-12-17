@@ -7,7 +7,10 @@ import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -161,19 +164,35 @@ class BookPickerHandler(private val activity: Activity, messenger: BinaryMesseng
     ) {
         val answered = AtomicBoolean(false)
         val lastProgress = AtomicLong(System.currentTimeMillis())
-        watchCopyProgress(answered, lastProgress, pending)
-        worker.execute {
-            try {
-                val copied = task(lastProgress)
-                if (!disposed && answered.compareAndSet(false, true)) {
-                    activity.runOnUiThread { pending.success(copied) }
+        var future: Future<*>? = null
+        try {
+            future = worker.submit {
+                var copiedPath: String? = null
+                try {
+                    val copied = task(lastProgress)
+                    copiedPath = copied["path"]
+                    if (answered.compareAndSet(false, true)) {
+                        activity.runOnUiThread {
+                            if (!disposed) pending.success(copied)
+                            else copiedPath?.let { File(it).delete() }
+                        }
+                    } else {
+                        copiedPath?.let { File(it).delete() }
+                    }
+                } catch (error: Throwable) {
+                    val message = error.message ?: "无法读取所选文件"
+                    val code = errorCodeForMessage(message)
+                    if (answered.compareAndSet(false, true)) {
+                        activity.runOnUiThread {
+                            if (!disposed) pending.error(code, message, null)
+                        }
+                    }
                 }
-            } catch (error: Throwable) {
-                val message = error.message ?: "无法读取所选文件"
-                val code = errorCodeForMessage(message)
-                if (!disposed && answered.compareAndSet(false, true)) {
-                    activity.runOnUiThread { pending.error(code, message, null) }
-                }
+            }
+            watchCopyProgress(answered, lastProgress, pending, future)
+        } catch (_: RejectedExecutionException) {
+            if (answered.compareAndSet(false, true)) {
+                pending.error("read_failed", "文件选择服务已关闭", null)
             }
         }
     }
@@ -181,40 +200,62 @@ class BookPickerHandler(private val activity: Activity, messenger: BinaryMesseng
     private fun copyMultipleBooks(uris: List<Uri>, pending: MethodChannel.Result) {
         val answered = AtomicBoolean(false)
         val lastProgress = AtomicLong(System.currentTimeMillis())
-        watchCopyProgress(answered, lastProgress, pending)
-        worker.execute {
-            val files = ArrayList<Map<String, String>>(uris.size)
-            val errors = ArrayList<Map<String, String>>()
-            for (uri in uris) {
-                if (disposed || answered.get()) return@execute
-                try {
-                    val copied = BookImportProbe.copyPickedBook(activity, uri) {
-                        lastProgress.set(System.currentTimeMillis())
+        var future: Future<*>? = null
+        try {
+            future = worker.submit {
+                val files = ArrayList<Map<String, String>>(uris.size)
+                val errors = ArrayList<Map<String, String>>()
+                for (uri in uris) {
+                    if (disposed || answered.get() || Thread.currentThread().isInterrupted) {
+                        for (item in files) {
+                            item["path"]?.let { File(it).delete() }
+                        }
+                        return@submit
                     }
-                    files.add(copied)
-                } catch (error: Throwable) {
-                    val message = error.message ?: "无法读取所选文件"
-                    val name = runCatching {
-                        BookImportProbe.resolveDisplayName(activity, uri)
-                    }.getOrDefault("")
-                    errors.add(
-                        mapOf(
-                            "code" to errorCodeForMessage(message),
-                            "message" to message,
-                            "name" to name,
-                        ),
-                    )
+                    try {
+                        val copied = BookImportProbe.copyPickedBook(activity, uri) {
+                            lastProgress.set(System.currentTimeMillis())
+                        }
+                        files.add(copied)
+                    } catch (error: Throwable) {
+                        val message = error.message ?: "无法读取所选文件"
+                        val name = runCatching {
+                            BookImportProbe.resolveDisplayName(activity, uri)
+                        }.getOrDefault("")
+                        errors.add(
+                            mapOf(
+                                "code" to errorCodeForMessage(message),
+                                "message" to message,
+                                "name" to name,
+                            ),
+                        )
+                    }
+                }
+                if (answered.compareAndSet(false, true)) {
+                    activity.runOnUiThread {
+                        if (!disposed) {
+                            pending.success(
+                                mapOf(
+                                    "files" to files,
+                                    "errors" to errors,
+                                ),
+                            )
+                        } else {
+                            for (item in files) {
+                                item["path"]?.let { File(it).delete() }
+                            }
+                        }
+                    }
+                } else {
+                    for (item in files) {
+                        item["path"]?.let { File(it).delete() }
+                    }
                 }
             }
-            if (!disposed && answered.compareAndSet(false, true)) {
-                activity.runOnUiThread {
-                    pending.success(
-                        mapOf(
-                            "files" to files,
-                            "errors" to errors,
-                        ),
-                    )
-                }
+            watchCopyProgress(answered, lastProgress, pending, future)
+        } catch (_: RejectedExecutionException) {
+            if (answered.compareAndSet(false, true)) {
+                pending.error("read_failed", "文件选择服务已关闭", null)
             }
         }
     }
@@ -231,6 +272,7 @@ class BookPickerHandler(private val activity: Activity, messenger: BinaryMesseng
         answered: AtomicBoolean,
         lastProgress: AtomicLong,
         pending: MethodChannel.Result,
+        future: Future<*>?,
     ) {
         mainHandler.postDelayed(
             object : Runnable {
@@ -242,6 +284,7 @@ class BookPickerHandler(private val activity: Activity, messenger: BinaryMesseng
                         return
                     }
                     if (answered.compareAndSet(false, true)) {
+                        future?.cancel(true)
                         pending.error("read_failed", COPY_STALL_MESSAGE, null)
                     }
                 }

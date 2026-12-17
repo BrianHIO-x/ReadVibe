@@ -119,14 +119,22 @@ class _ReaderSelectionToolbarState extends State<ReaderSelectionToolbar>
     final left = (primary.dx - toolbarWidth / 2)
         .clamp(safeLeft, maxLeft)
         .toDouble();
+    final maxTop = math.max(safeTop, safeBottom - estimatedHeight);
     var top = primary.dy - estimatedHeight - 10;
     var opensAbove = true;
     if (top < safeTop) {
       opensAbove = false;
       final secondary = widget.anchors.secondaryAnchor ?? primary;
-      top = (secondary.dy + 26)
-          .clamp(safeTop, math.max(safeTop, safeBottom - estimatedHeight))
-          .toDouble();
+      final belowTop = secondary.dy + 26;
+      if (belowTop > maxTop && primary.dy > safeTop + 20) {
+        // Full-viewport selection: park cleanly near top safe inset instead of
+        // colliding with the bottom drag handle.
+        top = safeTop;
+      } else {
+        top = belowTop.clamp(safeTop, maxTop).toDouble();
+      }
+    } else {
+      top = top.clamp(safeTop, maxTop).toDouble();
     }
     final rimColor = isDark
         ? Colors.white.withValues(alpha: 0.13)
@@ -189,140 +197,209 @@ class _ReaderSelectionToolbarState extends State<ReaderSelectionToolbar>
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (final color in NoteColor.values)
-                              PressableScale(
-                                pressedScale: 0.82,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    widget.onQuickHighlight(color);
-                                  },
-                                  child: Semantics(
-                                    button: true,
-                                    label: '使用${color.label}高亮',
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 2,
-                                      ),
-                                      child: Container(
-                                        width: 24,
-                                        height: 24,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: color.swatchColor(isDark),
-                                          border: Border.all(
-                                            color: Colors.white.withValues(
-                                              alpha: 0.78,
+                      _HorizontalScrollEdgeFade(
+                        color: colors.headerBg,
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Row(
+                            children: [
+                              for (final color in NoteColor.values)
+                                PressableScale(
+                                  pressedScale: 0.82,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      widget.onQuickHighlight(color);
+                                    },
+                                    child: Semantics(
+                                      button: true,
+                                      label: '使用${color.label}高亮',
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
+                                        ),
+                                        child: Container(
+                                          width: 24,
+                                          height: 24,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: color.swatchColor(isDark),
+                                            border: Border.all(
+                                              color: Colors.white.withValues(
+                                                alpha: 0.78,
+                                              ),
+                                              width: 1.5,
                                             ),
-                                            width: 1.5,
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: color
+                                                    .swatchColor(isDark)
+                                                    .withValues(alpha: 0.32),
+                                                blurRadius: 4,
+                                                offset: const Offset(0, 1),
+                                              ),
+                                            ],
                                           ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: color
-                                                  .swatchColor(isDark)
-                                                  .withValues(alpha: 0.32),
-                                              blurRadius: 4,
-                                              offset: const Offset(0, 1),
-                                            ),
-                                          ],
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
+                              Container(
+                                width: 1,
+                                height: 18,
+                                margin: const EdgeInsets.symmetric(horizontal: 6),
+                                color: colors.border,
                               ),
-                            Container(
-                              width: 1,
-                              height: 18,
-                              margin: const EdgeInsets.symmetric(horizontal: 6),
-                              color: colors.border,
-                            ),
-                            _SlidingStyleSwitcher(
-                              controller: _stylePillController,
-                              activeStyle: widget.activeStyle,
-                              colors: colors,
-                              isDark: isDark,
-                              onChanged: (style) {
-                                HapticFeedback.selectionClick();
-                                widget.onStyleChanged(style);
-                              },
-                            ),
-                          ],
+                              _SlidingStyleSwitcher(
+                                controller: _stylePillController,
+                                activeStyle: widget.activeStyle,
+                                colors: colors,
+                                isDark: isDark,
+                                onChanged: (style) {
+                                  HapticFeedback.selectionClick();
+                                  widget.onStyleChanged(style);
+                                },
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      Divider(height: 10, thickness: 0.8, color: colors.border),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            if (widget.onAddNote != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Divider(
+                          height: 10,
+                          thickness: 0.8,
+                          color: colors.border,
+                        ),
+                      ),
+                      _HorizontalScrollEdgeFade(
+                        color: colors.headerBg,
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Row(
+                            children: [
+                              if (widget.onAddNote != null)
+                                _ToolbarAction(
+                                  icon: Icons.edit_note_rounded,
+                                  label: '写笔记',
+                                  color: colors.accent,
+                                  textColor: colors.text,
+                                  onTap: widget.onAddNote!,
+                                ),
                               _ToolbarAction(
-                                icon: Icons.edit_note_rounded,
-                                label: '写笔记',
-                                color: colors.accent,
-                                textColor: colors.text,
-                                onTap: widget.onAddNote!,
-                              ),
-                            _ToolbarAction(
-                              icon: Icons.copy_rounded,
-                              label: '复制',
-                              color: colors.secondary,
-                              textColor: colors.text,
-                              onTap: widget.onCopy,
-                            ),
-                            if (widget.onQuoteCard != null)
-                              _ToolbarAction(
-                                icon: Icons.style_outlined,
-                                label: '金句卡',
+                                icon: Icons.copy_rounded,
+                                label: '复制',
                                 color: colors.secondary,
                                 textColor: colors.text,
-                                onTap: widget.onQuoteCard!,
+                                onTap: widget.onCopy,
                               ),
-                            _ToolbarAction(
-                              icon: Icons.translate_rounded,
-                              label: '翻译',
-                              color: colors.secondary,
-                              textColor: colors.text,
-                              onTap: widget.onTranslate,
-                            ),
-                            _ToolbarAction(
-                              icon: Icons.search_rounded,
-                              label: '搜索',
-                              color: colors.secondary,
-                              textColor: colors.text,
-                              onTap: widget.onSearch,
-                            ),
-                            if (widget.onShare != null)
+                              if (widget.onQuoteCard != null)
+                                _ToolbarAction(
+                                  icon: Icons.style_outlined,
+                                  label: '金句卡',
+                                  color: colors.secondary,
+                                  textColor: colors.text,
+                                  onTap: widget.onQuoteCard!,
+                                ),
                               _ToolbarAction(
-                                icon: Icons.share_outlined,
-                                label: '分享',
+                                icon: Icons.translate_rounded,
+                                label: '翻译',
                                 color: colors.secondary,
                                 textColor: colors.text,
-                                onTap: widget.onShare!,
+                                onTap: widget.onTranslate,
                               ),
-                            if (widget.onSelectAll != null)
                               _ToolbarAction(
-                                icon: Icons.select_all_rounded,
-                                label: '全选',
+                                icon: Icons.search_rounded,
+                                label: '搜索',
                                 color: colors.secondary,
                                 textColor: colors.text,
-                                onTap: widget.onSelectAll!,
+                                onTap: widget.onSearch,
                               ),
-                          ],
+                              if (widget.onShare != null)
+                                _ToolbarAction(
+                                  icon: Icons.share_outlined,
+                                  label: '分享',
+                                  color: colors.secondary,
+                                  textColor: colors.text,
+                                  onTap: widget.onShare!,
+                                ),
+                              if (widget.onSelectAll != null)
+                                _ToolbarAction(
+                                  icon: Icons.select_all_rounded,
+                                  label: '全选',
+                                  color: colors.secondary,
+                                  textColor: colors.text,
+                                  onTap: widget.onSelectAll!,
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HorizontalScrollEdgeFade extends StatelessWidget {
+  const _HorizontalScrollEdgeFade({
+    required this.color,
+    required this.child,
+  });
+
+  final Color color;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final transparent = color.withValues(alpha: 0);
+    return Stack(
+      children: [
+        child,
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 10,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [color, transparent],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: 10,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerRight,
+                  end: Alignment.centerLeft,
+                  colors: [color, transparent],
                 ),
               ),
             ),

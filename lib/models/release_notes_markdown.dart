@@ -260,7 +260,17 @@ String _preprocessMarkdown(String raw) {
 }
 
 String _preprocessNonFenceChunk(String chunk) {
-  var result = chunk.replaceAll(_htmlCommentPattern, '');
+  // Temporarily shield inline backtick code spans so HTML tags/comments inside
+  // code examples (e.g. `` `<details>` ``) are not stripped before inline parse.
+  final shielded = <String>[];
+  var result = chunk.replaceAllMapped(RegExp(r'(`+)([^\n`]|(?<!\n)\n)*?\1'), (
+    match,
+  ) {
+    final token = '\uE000CODE${shielded.length}\uE001';
+    shielded.add(match.group(0)!);
+    return token;
+  });
+  result = result.replaceAll(_htmlCommentPattern, '');
   result = result.replaceAll(_hrTagPattern, '---');
   result = result.replaceAll(_detailsOpenPattern, '\n');
   result = result.replaceAll(_detailsClosePattern, '\n');
@@ -270,6 +280,15 @@ String _preprocessNonFenceChunk(String chunk) {
         .trim();
     return title.isEmpty ? '\n' : '\n### $title\n';
   });
+  if (shielded.isNotEmpty) {
+    result = result.replaceAllMapped(RegExp(r'\uE000CODE(\d+)\uE001'), (match) {
+      final index = int.tryParse(match.group(1) ?? '');
+      if (index == null || index < 0 || index >= shielded.length) {
+        return match.group(0)!;
+      }
+      return shielded[index];
+    });
+  }
   return result;
 }
 

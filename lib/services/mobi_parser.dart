@@ -105,12 +105,14 @@ String _kindleHtmlToPlainText(String rawMarkup) {
   final out = StringBuffer();
   var needsNewline = false;
   var lastWasSpace = true;
+  var lastWasNewline = false;
 
   void appendBreak() {
     if (out.isEmpty) return;
     needsNewline = false;
-    if (!out.toString().endsWith('\n')) {
+    if (!lastWasNewline) {
       out.write('\n');
+      lastWasNewline = true;
     }
     lastWasSpace = true;
   }
@@ -123,6 +125,7 @@ String _kindleHtmlToPlainText(String rawMarkup) {
         if (!lastWasSpace && !needsNewline && out.isNotEmpty) {
           out.write(' ');
           lastWasSpace = true;
+          lastWasNewline = false;
         }
       } else {
         if (needsNewline) {
@@ -130,6 +133,7 @@ String _kindleHtmlToPlainText(String rawMarkup) {
         }
         out.write(ch);
         lastWasSpace = false;
+        lastWasNewline = false;
       }
     }
   }

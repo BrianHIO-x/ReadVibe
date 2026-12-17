@@ -111,7 +111,7 @@ class _LibraryBackupSheetState extends State<_LibraryBackupSheet> {
       );
       if (!mounted) return;
       if (result == null) {
-        AppToast.show(context, '已取消保存备份', colors: widget.colors);
+        AppToast.info(context, '已取消保存备份', colors: widget.colors);
         return;
       }
       setState(() => _exportResult = result);
@@ -159,7 +159,11 @@ class _LibraryBackupSheetState extends State<_LibraryBackupSheet> {
       }
       return;
     }
-    if (picked == null || !mounted) return;
+    if (picked == null) return;
+    if (!mounted) {
+      if (picked.deleteAfterImport) _deletePickedBackup(picked.path);
+      return;
+    }
 
     final previousPath = _pickedBackupPath;
     final previousDeleteAfter = _pickedBackupDeleteAfter;
@@ -286,15 +290,22 @@ class _LibraryBackupSheetState extends State<_LibraryBackupSheet> {
               title: '本地备份与恢复',
               subtitle: '导出/恢复书签、笔记、阅读进度、分组与阅读设置',
             ),
+            Divider(height: 1, color: widget.colors.border),
             Flexible(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  AppSpacing.xl,
-                  0,
-                  AppSpacing.xl,
-                  AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                ),
-                child: Column(
+              child: AppScrollEdgeFade(
+                color: widget.colors.headerBg,
+                fadeTop: true,
+                fadeBottom: true,
+                topHeight: 14,
+                bottomHeight: 14,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.xl,
+                    AppSpacing.md,
+                    AppSpacing.xl,
+                    AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -335,6 +346,7 @@ class _LibraryBackupSheetState extends State<_LibraryBackupSheet> {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           ],

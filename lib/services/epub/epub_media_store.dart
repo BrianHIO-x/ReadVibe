@@ -33,9 +33,16 @@ class _EpubFontStore {
       final declarations = _parseDeclarations(match.group(1) ?? '');
       final rawFamily = declarations['font-family'];
       final rawSources =
-          RegExp(r'''url\(\s*["']?([^"')]+)["']?\s*\)''', caseSensitive: false)
+          RegExp(
+                r'''url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']+))\s*\)''',
+                caseSensitive: false,
+              )
               .allMatches(declarations['src'] ?? '')
-              .map((match) => match.group(1)?.trim() ?? '')
+              .map(
+                (match) =>
+                    (match.group(1) ?? match.group(2) ?? match.group(3) ?? '')
+                        .trim(),
+              )
               .where((value) => value.isNotEmpty);
       if (rawFamily == null) continue;
       final normalizedFamily = _normalizeFontFamilyName(
@@ -65,7 +72,9 @@ class _EpubFontStore {
             source.size > 64 * 1024 * 1024) {
           continue;
         }
-        var fontBytes = Uint8List.fromList(_bytesOf(source));
+        var fontBytes = Uint8List.fromList(
+          _bytesOf(source, maxBytes: 64 * 1024 * 1024, budget: archiveLookup.budget),
+        );
         if (_isEncryptedPath(
           archivePath,
           archiveLookup,
@@ -233,7 +242,13 @@ class _EpubImageStore {
         if (file == null || file.size <= 0 || file.size > maxSingleImageBytes) {
           return null;
         }
-        final bytes = Uint8List.fromList(_bytesOf(file));
+        final bytes = Uint8List.fromList(
+          _bytesOf(
+            file,
+            maxBytes: maxSingleImageBytes,
+            budget: archiveLookup.budget,
+          ),
+        );
         final extension = _safeImageExtension(archivePath, bytes);
         if (extension == null) return null;
         final encodedName = sha256.convert(utf8.encode(archivePath)).toString();
@@ -277,8 +292,7 @@ class _EpubImageStore {
         bytes,
       );
       if (extension == null) return null;
-      final key =
-          'data:${base64Url.encode(bytes.take(math.min(48, bytes.length)).toList())}:${bytes.length}';
+      final key = 'data:${sha256.convert(bytes)}:${bytes.length}';
       return _cache.putIfAbsent(key, () {
         try {
           final target = File(

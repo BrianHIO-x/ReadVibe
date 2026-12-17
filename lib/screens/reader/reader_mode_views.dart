@@ -139,7 +139,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       final epubBlocks = useCachedEpubBlocks
           ? chapter.epubBlocks
           : const <EpubContentBlock>[];
-      final epubParagraphs = useCachedEpubBlocks && hasNotes
+      final epubParagraphs =
+          useCachedEpubBlocks &&
+              (hasNotes || _searchFlashTarget?.chapterIndex == chapterIndex)
           ? _epubParagraphIndexByBlock(chapter)
           : null;
       final hasEmbeddedHeading = _epubLayout.hasEmbeddedHeading(
@@ -176,6 +178,13 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
                 epubParagraphs != null && itemIndex < epubParagraphs.length
                 ? epubParagraphs[itemIndex]
                 : null;
+            final searchFlash = mappedParagraph != null
+                ? _searchFlashForParagraph(
+                    chapterIndex,
+                    mappedParagraph,
+                    themeColors,
+                  )
+                : null;
             return ReaderSelectableBlock(
               child: _epubLayout.buildBlock(
                 settings: _settings,
@@ -187,6 +196,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
                     ? _noteSpansForParagraph(chapterIndex, mappedParagraph)
                     : const <ReaderNoteHighlightSpan>[],
                 noteHighlightRegistry: _noteHighlightRegistry,
+                searchFlash: searchFlash,
               ),
             );
           }
@@ -258,8 +268,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
                     _epubLayout.formatChapterTitle(chapter.title),
                     style: TextStyle(
                       fontFamily: fontFamily,
-                      fontSize: 20,
+                      fontSize: _standaloneTitleFontSize(_settings),
                       fontWeight: FontWeight.w600,
+                      shadows: _settings.effectiveFontShadows(themeColors.text),
                       color: themeColors.text,
                       height: 1.5,
                     ),
@@ -288,7 +299,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
     }
 
     return RepaintBoundary(
-      child: ColoredBox(
+      child: AnimatedContainer(
+        duration: AppMotion.normal,
+        curve: AppMotion.standard,
         color: themeColors.background,
         child: ReaderSelectionArea(
           colors: themeColors,
@@ -335,12 +348,18 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
     final noteSpans = hasNotes
         ? _noteSpansForParagraph(chapterIndex, paragraphIndex)
         : const <ReaderNoteHighlightSpan>[];
-    final decorated = noteSpans.isEmpty
+    final searchFlash = _searchFlashForParagraph(
+      chapterIndex,
+      paragraphIndex,
+      _readerThemeColors,
+    );
+    final decorated = (noteSpans.isEmpty && searchFlash == null)
         ? justified
         : ReaderAnnotatedParagraph(
             spans: noteSpans,
             isDarkTheme: isDarkTheme,
             registry: _noteHighlightRegistry,
+            searchFlash: searchFlash,
             child: justified,
           );
     return ReaderSelectableBlock(
@@ -442,7 +461,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
         : nextBoundaryPage;
     Widget? paperBackPage;
     final paperBackController = _simulationPaperBackController;
-    if (target != null && paperBackController != null) {
+    if (target != null &&
+        paperBackController != null &&
+        (!target.goingNext || _pageTurnSnapshot == null)) {
       final movingChapter = target.goingNext
           ? _currentChapter
           : _book.chapters[target.chapterIndex];
@@ -533,6 +554,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
         contentWidth: contentWidth,
         settings: _settings,
         mode: mode,
+        maxImageHeight: _epubLayout.maxImageHeight,
         locale: _readerLocale,
       ),
       () => _measureChapterExtents(
@@ -569,12 +591,13 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
         );
         items.add(titleTotal);
       } else {
+        final titleFontSize = _standaloneTitleFontSize(_settings);
         final titlePainter = TextPainter(
           text: TextSpan(
             text: _epubLayout.formatChapterTitle(chapter.title),
             style: TextStyle(
               fontFamily: _settings.effectiveFontFamily,
-              fontSize: 20,
+              fontSize: titleFontSize,
               fontWeight: FontWeight.w600,
               height: 1.5,
             ),
@@ -722,17 +745,22 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
     final isDarkTheme = themeColors.background.computeLuminance() < 0.35;
     final chapterHasNotes =
         _notesByChapterParagraph[chapter.index]?.isNotEmpty == true;
-    final epubBlockParagraphs = chapter.hasRichEpubContent && chapterHasNotes
+    final epubBlockParagraphs =
+        chapter.hasRichEpubContent &&
+            (chapterHasNotes || _searchFlashTarget?.chapterIndex == chapter.index)
         ? _epubParagraphIndexByBlock(chapter)
         : null;
     Widget buildItem(BuildContext context, int index) {
       if (hasStandaloneTitle && index == 0) {
+        final titleFontSize = _standaloneTitleFontSize(_settings);
+        final titleLineStep = _standaloneTitleLineStep(_settings, lineExtent);
         final titleStyle = TextStyle(
           fontFamily: fontFamily,
-          fontSize: 20,
+          fontSize: titleFontSize,
           fontWeight: FontWeight.w600,
+          shadows: _settings.effectiveFontShadows(themeColors.text),
           color: themeColors.text,
-          height: simulationPage ? lineExtent / 20 : 1.5,
+          height: simulationPage ? titleLineStep / titleFontSize : 1.5,
         );
         final titleText = Text(
           _epubLayout.formatChapterTitle(chapter.title),
@@ -740,8 +768,8 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
           strutStyle: simulationPage
               ? StrutStyle(
                   fontFamily: fontFamily,
-                  fontSize: 20,
-                  height: lineExtent / 20,
+                  fontSize: titleFontSize,
+                  height: titleLineStep / titleFontSize,
                   fontWeight: FontWeight.w600,
                   forceStrutHeight: true,
                 )
@@ -775,6 +803,13 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
                 paragraphIndex < epubBlockParagraphs.length
             ? epubBlockParagraphs[paragraphIndex]
             : null;
+        final searchFlash = mappedParagraph != null
+            ? _searchFlashForParagraph(
+                chapter.index,
+                mappedParagraph,
+                themeColors,
+              )
+            : null;
         return _epubLayout.buildBlock(
           settings: _settings,
           block: richBlocks[paragraphIndex],
@@ -788,6 +823,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
               ? _noteSpansForParagraph(chapter.index, mappedParagraph)
               : const <ReaderNoteHighlightSpan>[],
           noteHighlightRegistry: _noteHighlightRegistry,
+          searchFlash: searchFlash,
         );
       }
       final bodyStyle = TextStyle(
@@ -815,12 +851,18 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       final noteSpans = chapterHasNotes
           ? _noteSpansForParagraph(chapter.index, paragraphIndex)
           : const <ReaderNoteHighlightSpan>[];
-      final Widget decoratedBody = noteSpans.isEmpty
+      final searchFlash = _searchFlashForParagraph(
+        chapter.index,
+        paragraphIndex,
+        themeColors,
+      );
+      final Widget decoratedBody = (noteSpans.isEmpty && searchFlash == null)
           ? bodyText
           : ReaderAnnotatedParagraph(
               spans: noteSpans,
               isDarkTheme: isDarkTheme,
               registry: _noteHighlightRegistry,
+              searchFlash: searchFlash,
               child: bodyText,
             );
       return Padding(
@@ -962,7 +1004,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
 
     return RepaintBoundary(
       key: repaintBoundaryKey,
-      child: ColoredBox(
+      child: AnimatedContainer(
+        duration: AppMotion.normal,
+        curve: AppMotion.standard,
         color: themeColors.background,
         // Keep the reading subtree identical while menus open and close.
         // Reparenting this ListView used to detach its ScrollPosition and

@@ -262,26 +262,31 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
             ),
             Divider(height: 1, color: widget.colors.border),
             Expanded(
-              child: CustomScrollView(
-                controller: widget.scrollController,
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                slivers: [
-                  if (_query.isEmpty)
-                    ..._buildDirectorySlivers(_directory)
-                  else
-                    SliverFixedExtentList.builder(
-                      itemExtent: _extents.row,
-                      itemCount: _searchResults.length,
-                      itemBuilder: (_, index) =>
-                          _buildChapterRow(_searchResults[index]),
+              child: AppScrollEdgeFade(
+                color: widget.colors.headerBg,
+                fadeTop: true,
+                fadeBottom: true,
+                child: CustomScrollView(
+                  controller: widget.scrollController,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    if (_query.isEmpty)
+                      ..._buildDirectorySlivers(_directory)
+                    else
+                      SliverFixedExtentList.builder(
+                        itemExtent: _extents.row,
+                        itemCount: _searchResults.length,
+                        itemBuilder: (_, index) =>
+                            _buildChapterRow(_searchResults[index]),
+                      ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: MediaQuery.paddingOf(context).bottom,
+                      ),
                     ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: MediaQuery.paddingOf(context).bottom,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],

@@ -56,21 +56,28 @@ class LazyChapterStore {
   final List<String> fileNames;
   final List<int?> expectedBytes;
   final List<String?> expectedDigests;
-  final LinkedHashMap<int, Chapter> _cache = LinkedHashMap<int, Chapter>();
-  final Map<int, Future<void>> _inFlight = <int, Future<void>>{};
 
-  /// Chapters whose digest already matched during this session.
-  ///
-  /// A chapter file is immutable for a given content revision, so verifying it
-  /// twice cannot discover anything the first check missed. Remembering the
-  /// result matters because this runs on the UI isolate: a book that has no
-  /// detected chapters becomes one very large payload, and re-hashing it on
-  /// every cache miss stalls the frame that asked for it.
-  final Set<int> _verified = <int>{};
+  // Store mutable caches, in-flight prefetch futures, and verification state
+  // in isolate-local Expandos so LazyChapterStore itself holds only immutable
+  // sendable data and can safely cross Isolate.run boundaries (e.g., word
+  // count, search, export) without failing on unsendable Future instances.
+  static final Expando<LinkedHashMap<int, Chapter>> _caches =
+      Expando<LinkedHashMap<int, Chapter>>('LazyChapterStore._caches');
+  static final Expando<Map<int, Future<void>>> _inFlights =
+      Expando<Map<int, Future<void>>>('LazyChapterStore._inFlights');
+  static final Expando<Set<int>> _verifiedSets = Expando<Set<int>>(
+    'LazyChapterStore._verifiedSets',
+  );
+
+  LinkedHashMap<int, Chapter> get _cache =>
+      _caches[this] ??= LinkedHashMap<int, Chapter>();
+  Map<int, Future<void>> get _inFlight =>
+      _inFlights[this] ??= <int, Future<void>>{};
+  Set<int> get _verified => _verifiedSets[this] ??= <int>{};
 
   static const _maxCachedChapters = 12;
 
-  LazyChapterStore({
+  const LazyChapterStore({
     required this.chaptersDirectoryPath,
     required this.contentRevision,
     required this.fileNames,
@@ -303,10 +310,12 @@ class ChapterDiskStore {
         if (candidate.path != directory.path) {
           final recovered = _materializeChapters(chapters);
           try {
-            await saveChapters(
-              bookId,
-              recovered,
-              contentRevision: chapterContentRevision(chapters) ?? 0,
+            await _enqueueLibraryMutation(
+              () => saveChapters(
+                bookId,
+                recovered,
+                contentRevision: chapterContentRevision(chapters) ?? 0,
+              ),
             ).timeout(_kChapterIoTimeout);
             return await loadChapterDirectory(
               directory,
@@ -647,19 +656,21 @@ class ChapterDiskStore {
   }
 
   Future<void> deleteBookPayloads(String bookId) async {
-    await _deleteLegacyPayloadFiles(bookId);
     final directory = await chapterDirectory(bookId);
-    for (final candidate in <Directory>[
-      directory,
-      Directory('${directory.path}.tmp'),
-      Directory('${directory.path}.bak'),
-    ]) {
-      try {
-        if (await candidate.exists()) await candidate.delete(recursive: true);
-      } on FileSystemException {
-        // Metadata remains authoritative; maintenance can retry the payload.
+    await _enqueueChapterWrite(directory.path, () async {
+      await _deleteLegacyPayloadFiles(bookId);
+      for (final candidate in <Directory>[
+        directory,
+        Directory('${directory.path}.tmp'),
+        Directory('${directory.path}.bak'),
+      ]) {
+        try {
+          if (await candidate.exists()) await candidate.delete(recursive: true);
+        } on FileSystemException {
+          // Metadata remains authoritative; maintenance can retry the payload.
+        }
       }
-    }
+    });
   }
 
   Future<void> _deleteLegacyPayloadFiles(String bookId) async {
@@ -866,7 +877,7 @@ List<Map<String, dynamic>> _storeChapterBatch(
     final chapter = chapters[offset];
     final fileName = '${(firstIndex + offset).toString().padLeft(6, '0')}.json';
     final payload = utf8.encode(jsonEncode(encodeChapterPayload(chapter)));
-    File(p.join(chaptersPath, fileName)).writeAsBytesSync(payload);
+    File(p.join(chaptersPath, fileName)).writeAsBytesSync(payload, flush: true);
     entries.add(<String, dynamic>{
       'file': fileName,
       'bytes': payload.length,

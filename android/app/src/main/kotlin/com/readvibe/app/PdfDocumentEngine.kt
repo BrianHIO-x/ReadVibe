@@ -3,6 +3,7 @@ package com.readvibe.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.google.android.gms.tasks.Tasks
@@ -29,6 +30,8 @@ import java.text.Normalizer
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -39,6 +42,16 @@ internal class PdfDocumentEngine(context: Context) {
     private val cacheDir = context.applicationContext.cacheDir
     private val documents = ReentrantReadWriteLock(true)
     private val pdfTextLock = Any()
+    private val cacheKeyLock = Any()
+    private val cacheKeyMemo = object : LinkedHashMap<String, CacheKeyRecord>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheKeyRecord>?): Boolean =
+            size > 32
+    }
+    private val searchGeneration = AtomicLong(0L)
+    private val renderGeneration = AtomicLong(0L)
+    private val pageCacheWrites = AtomicInteger(0)
+    private val ocrCacheWrites = AtomicInteger(0)
+    private val regionSeq = AtomicInteger(0)
     private var pdfSession: PdfSession? = null
     private var ocrPdfSession: PdfSession? = null
     private var pdfTextSession: PdfTextSession? = null
@@ -47,24 +60,56 @@ internal class PdfDocumentEngine(context: Context) {
     }
     private val pdfOcrRecognizer get() = recognizer.value
 
+    private data class CacheKeyRecord(
+        val length: Long,
+        val lastModified: Long,
+        val key: String,
+    )
+
     init {
         PDFBoxResourceLoader.init(context.applicationContext)
     }
 
-    fun execute(request: PdfRequest): Any? =
-        if (request.operation.mutatesDocument) documents.write { perform(request) }
-        else documents.read { perform(request) }
+    fun beginSearch(): Long = searchGeneration.incrementAndGet()
+    fun cancelSearch() {
+        searchGeneration.incrementAndGet()
+    }
+    fun currentSearchGeneration(): Long = searchGeneration.get()
+    fun bumpRenderGeneration(): Long = renderGeneration.incrementAndGet()
+    fun currentRenderGeneration(): Long = renderGeneration.get()
+
+    fun execute(request: PdfRequest): Any? = when {
+        // OCR runs MLKit inference outside documents.read so a 30s OCR never
+        // starves mutating ops or page rendering behind the fair RWLock.
+        request.operation == PdfOperation.OCR -> recognizePdfPageText(request.filePath, request.pageIndex)
+        request.operation.mutatesDocument -> documents.write { perform(request) }
+        else -> documents.read { perform(request) }
+    }
 
     private fun perform(request: PdfRequest): Any? = with(request) {
         when (operation) {
             PdfOperation.PAGE_COUNT -> getPdfPageCount(filePath)
-            PdfOperation.RENDER -> renderPdfPage(filePath, pageIndex, widthPx)
+            PdfOperation.RENDER -> renderPdfPage(filePath, pageIndex, widthPx, maxHeightPx)
+            PdfOperation.RENDER_REGION -> renderPdfPageRegion(
+                filePath = filePath,
+                pageIndex = pageIndex,
+                widthPx = widthPx,
+                heightPx = maxHeightPx,
+                cropLeft = cropLeft,
+                cropTop = cropTop,
+                cropWidth = cropWidth,
+                cropHeight = cropHeight,
+            )
             PdfOperation.CLEAR_CACHE -> {
                 clearPdfCache(filePath)
                 closePdfTextSession(filePath)
                 null
             }
-            PdfOperation.SEARCH -> searchPdfText(filePath, query)
+            PdfOperation.CLOSE_DOCUMENT -> {
+                closeDocumentSessions(filePath)
+                null
+            }
+            PdfOperation.SEARCH -> searchPdfText(filePath, query, searchGeneration)
             PdfOperation.OUTLINE -> getPdfOutline(filePath)
             PdfOperation.ANNOTATIONS -> getPdfTextAnnotations(filePath)
             PdfOperation.PASSWORD_CHECK -> isPdfPasswordProtected(filePath)
@@ -76,6 +121,20 @@ internal class PdfDocumentEngine(context: Context) {
             PdfOperation.OCR -> recognizePdfPageText(filePath, pageIndex)
             PdfOperation.PAGE_TEXT -> extractPdfPageText(filePath, pageIndex)
         }
+    }
+
+    private fun closeDocumentSessions(filePath: String) {
+        val requested = runCatching { File(filePath).canonicalPath }
+            .getOrDefault(File(filePath).absolutePath)
+        if (pdfSession?.sourcePath == requested) {
+            closePdfSession()
+        }
+        synchronized(pdfTextLock) {
+            if (ocrPdfSession?.sourcePath == requested) {
+                closeOcrPdfSession()
+            }
+        }
+        closePdfTextSession(filePath)
     }
 
     fun closeRenderResources() = documents.write { closePdfSession() }
@@ -115,8 +174,8 @@ internal class PdfDocumentEngine(context: Context) {
                 sortByPosition = true
             }
             val text = stripper.getText(document).orEmpty()
-            if (text.length <= 2 * 1024 * 1024) {
-                while (cachedCharacters + text.length > 16 * 1024 * 1024 && pageTexts.isNotEmpty()) {
+            if (text.length <= 1 * 1024 * 1024) {
+                while (cachedCharacters + text.length > 4 * 1024 * 1024 && pageTexts.isNotEmpty()) {
                     val oldest = pageTexts.entries.iterator().next()
                     cachedCharacters -= oldest.value.length
                     pageTexts.remove(oldest.key)
@@ -206,28 +265,37 @@ internal class PdfDocumentEngine(context: Context) {
         return session.renderer.pageCount
     }
 
-    private fun renderPdfPage(filePath: String, pageIndex: Int, requestedWidth: Int): String {
+    private fun renderPdfPage(
+        filePath: String,
+        pageIndex: Int,
+        requestedWidth: Int,
+        requestedMaxHeight: Int = 8192,
+    ): String {
         val source = File(filePath)
         require(source.isFile && source.length() > 0) { "PDF 文件为空或无法读取" }
         val widthPx = requestedWidth.coerceIn(480, 4096)
+        val maxHeightPx = requestedMaxHeight.coerceIn(480, 8192)
         val cacheRoot = File(cacheDir, "readvibe_pdf_pages")
         if (!cacheRoot.exists()) cacheRoot.mkdirs()
         val session = getPdfSession(source)
         val cacheKey = session.cacheKey
         val cacheDirectory = File(cacheRoot, cacheKey)
         if (!cacheDirectory.exists()) cacheDirectory.mkdirs()
-        val target = File(cacheDirectory, "${pageIndex}_$widthPx.png")
-        if (target.isFile && target.length() > 0) return target.absolutePath
+        val target = File(cacheDirectory, "${pageIndex}_${widthPx}_$maxHeightPx.png")
+        if (target.isFile && target.length() > 0) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return target.absolutePath
+        }
 
         val renderer = session.renderer
         require(pageIndex in 0 until renderer.pageCount) { "PDF 页码超出范围" }
+        val temporary = File(cacheDirectory, "${pageIndex}_${widthPx}_$maxHeightPx.tmp")
         renderer.openPage(pageIndex).use { page ->
-            val (bmpW, bmpH) = computeRenderSize(page.width, page.height, widthPx, 8192)
+            val (bmpW, bmpH) = computeRenderSize(page.width, page.height, widthPx, maxHeightPx)
             val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             try {
                 bitmap.eraseColor(Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                val temporary = File(cacheDirectory, "${pageIndex}_$widthPx.tmp")
                 if (temporary.exists()) temporary.delete()
                 FileOutputStream(temporary).use { output ->
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
@@ -238,16 +306,98 @@ internal class PdfDocumentEngine(context: Context) {
                 atomicReplace(temporary, target)
             } finally {
                 bitmap.recycle()
+                if (temporary.exists()) temporary.delete()
             }
         }
-        prunePdfPageCache(cacheRoot, target)
+        if (pageCacheWrites.incrementAndGet() % 8 == 0) {
+            prunePdfPageCache(cacheRoot, target)
+        }
+        return target.absolutePath
+    }
+
+    /**
+     * Renders a normalized sub-region `[cropLeft, cropTop, cropWidth, cropHeight]`
+     * of a single PDF page directly at screen resolution for crisp high-DPI zoom
+     * without allocating multi-hundred-MB full-page bitmaps.
+     */
+    private fun renderPdfPageRegion(
+        filePath: String,
+        pageIndex: Int,
+        widthPx: Int,
+        heightPx: Int,
+        cropLeft: Float,
+        cropTop: Float,
+        cropWidth: Float,
+        cropHeight: Float,
+    ): String {
+        val source = File(filePath)
+        require(source.isFile && source.length() > 0) { "PDF 文件为空或无法读取" }
+        val session = getPdfSession(source)
+        val renderer = session.renderer
+        require(pageIndex in 0 until renderer.pageCount) { "PDF 页码超出范围" }
+
+        val cl = cropLeft.coerceIn(0f, 0.99f)
+        val ct = cropTop.coerceIn(0f, 0.99f)
+        val cw = cropWidth.coerceIn(0.01f, 1f - cl)
+        val ch = cropHeight.coerceIn(0.01f, 1f - ct)
+
+        val regionDir = File(cacheDir, "readvibe_pdf_pages/_zoom")
+        if (!regionDir.exists()) regionDir.mkdirs()
+        val seq = regionSeq.incrementAndGet()
+        val target = File(regionDir, "region_${pageIndex}_$seq.png")
+        val temporary = File(regionDir, "region_${pageIndex}_$seq.tmp")
+
+        renderer.openPage(pageIndex).use { page ->
+            val srcW = (page.width * cw).coerceAtLeast(1f)
+            val srcH = (page.height * ch).coerceAtLeast(1f)
+            val maxW = widthPx.coerceIn(320, 2400)
+            val maxH = heightPx.coerceIn(320, 2400)
+            var scale = minOf(maxW.toFloat() / srcW, maxH.toFloat() / srcH)
+            val projectedPixels = (srcW * scale).toDouble() * (srcH * scale).toDouble()
+            val maxRegionPixels = 6_000_000.0
+            if (projectedPixels > maxRegionPixels) {
+                scale *= sqrt(maxRegionPixels / projectedPixels).toFloat()
+            }
+            val bmpW = (srcW * scale).toInt().coerceIn(64, maxW)
+            val bmpH = (srcH * scale).toInt().coerceIn(64, maxH)
+            val sx = bmpW.toFloat() / srcW
+            val sy = bmpH.toFloat() / srcH
+            val matrix = Matrix().apply {
+                postScale(sx, sy)
+                postTranslate(-cl * page.width * sx, -ct * page.height * sy)
+            }
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                FileOutputStream(temporary).use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        "PDF 缩放区域图像写入失败"
+                    }
+                    output.flush()
+                }
+                atomicReplace(temporary, target)
+            } finally {
+                bitmap.recycle()
+                if (temporary.exists()) temporary.delete()
+            }
+        }
+        // Keep only the 4 most recent zoom region files so disk overhead stays tiny.
+        runCatching {
+            val oldRegions = regionDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            for (i in 4 until oldRegions.size) {
+                oldRegions[i].delete()
+            }
+        }
         return target.absolutePath
     }
 
     private data class NormalizedPdfText(
         val text: String,
-        val sourceStarts: List<Int>,
-        val sourceEnds: List<Int>,
+        val sourceStarts: IntArray,
+        val sourceEnds: IntArray,
     )
 
     private fun isCjkCodePoint(codePoint: Int): Boolean =
@@ -259,9 +409,21 @@ internal class PdfDocumentEngine(context: Context) {
             (codePoint in 0x20000..0x2ebef)
 
     private fun normalizePdfText(source: String): NormalizedPdfText {
-        val text = StringBuilder()
-        val starts = ArrayList<Int>()
-        val ends = ArrayList<Int>()
+        val text = StringBuilder(source.length)
+        var starts = IntArray(source.length.coerceAtLeast(16))
+        var ends = IntArray(source.length.coerceAtLeast(16))
+        var outLen = 0
+        fun appendMapping(start: Int, end: Int) {
+            if (outLen >= starts.size) {
+                val nextSize = starts.size * 2
+                starts = starts.copyOf(nextSize)
+                ends = ends.copyOf(nextSize)
+            }
+            starts[outLen] = start
+            ends[outLen] = end
+            outLen++
+        }
+
         var offset = 0
         var whitespaceStart = -1
         var whitespaceEnd = -1
@@ -277,42 +439,110 @@ internal class PdfDocumentEngine(context: Context) {
                 if (whitespaceStart < 0) whitespaceStart = offset
                 whitespaceEnd = end
             } else {
-                val rawToken = String(Character.toChars(codePoint))
-                val nfkc = Normalizer.normalize(rawToken, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-                if (nfkc.isNotEmpty()) {
-                    val firstOutCp = nfkc.codePointAt(0)
+                // Fast-path plain ASCII & standard BMP CJK without allocating
+                // per-codepoint String + Normalizer objects on 1500-page scans.
+                val fastSingleChar =
+                    (codePoint in 0x21..0x7e) ||
+                        (codePoint in 0x4e00..0x9fff) ||
+                        (codePoint in 0x3001..0x303f)
+                if (fastSingleChar) {
+                    val lowerCp = if (codePoint in 'A'.code..'Z'.code) codePoint + 32 else codePoint
                     val joinCjkAcrossWrap =
                         lastNonSpaceCodePoint >= 0 &&
                             isCjkCodePoint(lastNonSpaceCodePoint) &&
-                            isCjkCodePoint(firstOutCp)
+                            isCjkCodePoint(lowerCp)
                     if (whitespaceStart >= 0 && text.isNotEmpty() && !joinCjkAcrossWrap) {
                         text.append(' ')
-                        starts.add(whitespaceStart)
-                        ends.add(whitespaceEnd)
+                        appendMapping(whitespaceStart, whitespaceEnd)
                     }
                     whitespaceStart = -1
-                    text.append(nfkc)
-                    repeat(nfkc.length) {
-                        starts.add(offset)
-                        ends.add(end)
-                    }
-                    lastNonSpaceCodePoint = nfkc.codePointBefore(nfkc.length)
+                    text.append(lowerCp.toChar())
+                    appendMapping(offset, end)
+                    lastNonSpaceCodePoint = lowerCp
                 } else {
-                    whitespaceStart = -1
+                    val rawToken = String(Character.toChars(codePoint))
+                    val nfkc = Normalizer.normalize(rawToken, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+                    if (nfkc.isNotEmpty()) {
+                        val firstOutCp = nfkc.codePointAt(0)
+                        val joinCjkAcrossWrap =
+                            lastNonSpaceCodePoint >= 0 &&
+                                isCjkCodePoint(lastNonSpaceCodePoint) &&
+                                isCjkCodePoint(firstOutCp)
+                        if (whitespaceStart >= 0 && text.isNotEmpty() && !joinCjkAcrossWrap) {
+                            text.append(' ')
+                            appendMapping(whitespaceStart, whitespaceEnd)
+                        }
+                        whitespaceStart = -1
+                        text.append(nfkc)
+                        repeat(nfkc.length) {
+                            appendMapping(offset, end)
+                        }
+                        lastNonSpaceCodePoint = nfkc.codePointBefore(nfkc.length)
+                    } else {
+                        whitespaceStart = -1
+                    }
                 }
             }
             offset = end
         }
-        return NormalizedPdfText(text.toString(), starts, ends)
+        return NormalizedPdfText(text.toString(), starts.copyOf(outLen), ends.copyOf(outLen))
     }
 
-    private fun searchPdfText(filePath: String, rawQuery: String): List<Map<String, Any>> {
+    private fun compactSearchSnippet(
+        source: String,
+        snippetStart: Int,
+        snippetEnd: Int,
+        matchStart: Int,
+        matchEnd: Int,
+        leadingEllipsis: Boolean,
+        trailingEllipsis: Boolean,
+    ): Triple<String, Int, Int> {
+        val sb = StringBuilder(snippetEnd - snippetStart + 2)
+        if (leadingEllipsis) sb.append('…')
+        var mappedStart = -1
+        var mappedEnd = -1
+        var pendingSpace = false
+        for (idx in snippetStart until snippetEnd) {
+            if (idx == matchStart && mappedStart < 0) {
+                if (pendingSpace && sb.isNotEmpty() && sb.last() != '…') {
+                    sb.append(' ')
+                    pendingSpace = false
+                }
+                mappedStart = sb.length
+            }
+            val ch = source[idx]
+            val ws = ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ' || ch == '\u00a0'
+            if (ws) {
+                pendingSpace = true
+            } else {
+                if (pendingSpace && sb.isNotEmpty() && sb.last() != '…') {
+                    sb.append(' ')
+                }
+                pendingSpace = false
+                sb.append(ch)
+            }
+            if (idx + 1 == matchEnd && mappedEnd < 0) {
+                mappedEnd = sb.length
+            }
+        }
+        if (trailingEllipsis) sb.append('…')
+        val finalStart = mappedStart.coerceIn(0, sb.length)
+        val finalEnd = (if (mappedEnd >= finalStart) mappedEnd else finalStart).coerceIn(finalStart, sb.length)
+        return Triple(sb.toString(), finalStart, finalEnd)
+    }
+
+    private fun searchPdfText(
+        filePath: String,
+        rawQuery: String,
+        expectedSearchGen: Long,
+    ): List<Map<String, Any>> {
         val query = normalizePdfText(rawQuery).text
         if (query.isEmpty()) return emptyList()
         return synchronized(pdfTextLock) {
             val session = getPdfTextSession(File(filePath))
             val results = mutableListOf<Map<String, Any>>()
             for (pageIndex in 0 until session.document.numberOfPages) {
+                if (searchGeneration.get() != expectedSearchGen) return@synchronized emptyList()
                 val source = runCatching { session.pageText(pageIndex) }.getOrDefault("")
                 if (source.isEmpty()) continue
                 val normalized = normalizePdfText(source)
@@ -337,20 +567,22 @@ internal class PdfDocumentEngine(context: Context) {
                     }
                     val leadingEllipsis = snippetStart > 0
                     val trailingEllipsis = snippetEnd < source.length
-                    val snippet = buildString {
-                        if (leadingEllipsis) append('…')
-                        append(source.substring(snippetStart, snippetEnd))
-                        if (trailingEllipsis) append('…')
-                    }
-                    val snippetMatchStart =
-                        (if (leadingEllipsis) 1 else 0) + sourceStart - snippetStart
+                    val (snippet, snippetMatchStart, snippetMatchEnd) = compactSearchSnippet(
+                        source = source,
+                        snippetStart = snippetStart,
+                        snippetEnd = snippetEnd,
+                        matchStart = sourceStart,
+                        matchEnd = sourceEnd,
+                        leadingEllipsis = leadingEllipsis,
+                        trailingEllipsis = trailingEllipsis,
+                    )
                     results.add(
                         mapOf(
                             "pageIndex" to pageIndex,
                             "snippet" to snippet,
-                            "matchedText" to source.substring(sourceStart, sourceEnd),
+                            "matchedText" to source.substring(sourceStart, sourceEnd).replace(Regex("\\s+"), " "),
                             "snippetMatchStart" to snippetMatchStart,
-                            "snippetMatchEnd" to snippetMatchStart + sourceEnd - sourceStart,
+                            "snippetMatchEnd" to snippetMatchEnd,
                         ),
                     )
                     match = normalized.text.indexOf(query, match + query.length)
@@ -383,7 +615,8 @@ internal class PdfDocumentEngine(context: Context) {
                     val page = runCatching { item.findDestinationPage(session.document) }.getOrNull()
                     val pageIndex = page?.cosObject?.let { pageMap[it] } ?: -1
                     val title = item.title?.trim().orEmpty()
-                    if (title.isNotEmpty() && pageIndex >= 0) {
+                    val hasChildren = item.firstChild != null
+                    if (title.isNotEmpty() && (pageIndex >= 0 || hasChildren)) {
                         results.add(
                             mapOf(
                                 "title" to title,
@@ -544,22 +777,38 @@ internal class PdfDocumentEngine(context: Context) {
     private fun recognizePdfPageText(filePath: String, pageIndex: Int): String {
         val source = File(filePath)
         require(source.isFile && source.length() > 0) { "PDF 文件为空或无法读取" }
+        val ocrRoot = File(cacheDir, "readvibe_pdf_ocr")
         val cacheKey = pdfCacheKey(source)
-        val cacheDirectory = File(cacheDir, "readvibe_pdf_ocr/$cacheKey")
+        val cacheDirectory = File(ocrRoot, cacheKey)
         if (!cacheDirectory.exists()) cacheDirectory.mkdirs()
         val cached = File(cacheDirectory, "$pageIndex.txt")
+        val emptyMarker = File(cacheDirectory, "$pageIndex.empty")
         if (cached.isFile && cached.length() > 0 && cached.length() <= 8 * 1024 * 1024) {
+            runCatching { cached.setLastModified(System.currentTimeMillis()) }
             return cached.readText(Charsets.UTF_8)
         }
+        if (emptyMarker.isFile) {
+            return ""
+        }
 
-        val bitmap = synchronized(pdfTextLock) {
-            val session = getOcrPdfSession(source)
-            require(pageIndex in 0 until session.renderer.pageCount) { "PDF 页码超出范围" }
-            session.renderer.openPage(pageIndex).use { page ->
-                val (bmpW, bmpH) = computeRenderSize(page.width, page.height, 1800, 4096)
-                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888).also {
-                    it.eraseColor(Color.WHITE)
-                    page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        // Hold documents.read ONLY while rasterizing the page bitmap; release
+        // it before the multi-second MLKit OCR inference so page rendering and
+        // mutating ops are never starved behind a 30s lock.
+        val bitmap = documents.read {
+            synchronized(pdfTextLock) {
+                val session = getOcrPdfSession(source)
+                require(pageIndex in 0 until session.renderer.pageCount) { "PDF 页码超出范围" }
+                session.renderer.openPage(pageIndex).use { page ->
+                    val (bmpW, bmpH) = computeRenderSize(page.width, page.height, 1800, 4096)
+                    val rendered = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    try {
+                        rendered.eraseColor(Color.WHITE)
+                        page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        rendered
+                    } catch (error: Throwable) {
+                        rendered.recycle()
+                        throw error
+                    }
                 }
             }
         }
@@ -571,8 +820,17 @@ internal class PdfDocumentEngine(context: Context) {
         }
         if (text.isNotEmpty() && text.length <= 4 * 1024 * 1024) {
             val temporary = File(cacheDirectory, "$pageIndex.tmp")
-            temporary.writeText(text, Charsets.UTF_8)
-            atomicReplace(temporary, cached)
+            try {
+                temporary.writeText(text, Charsets.UTF_8)
+                atomicReplace(temporary, cached)
+            } finally {
+                if (temporary.exists()) temporary.delete()
+            }
+        } else if (text.isEmpty()) {
+            runCatching { emptyMarker.writeBytes(ByteArray(0)) }
+        }
+        if (ocrCacheWrites.incrementAndGet() % 16 == 0) {
+            prunePdfPageCache(ocrRoot, cached, maxBytes = 32L * 1024L * 1024L)
         }
         return text
     }
@@ -684,9 +942,21 @@ internal class PdfDocumentEngine(context: Context) {
     }
 
     private fun pdfCacheKey(source: File): String {
+        val canonicalPath = source.canonicalPath
+        val fileLength = source.length()
+        val fileModified = source.lastModified()
+        synchronized(cacheKeyLock) {
+            val cached = cacheKeyMemo[canonicalPath]
+            if (cached != null &&
+                cached.length == fileLength &&
+                cached.lastModified == fileModified
+            ) {
+                return cached.key
+            }
+        }
         val digest = MessageDigest.getInstance("SHA-256")
-        digest.update(source.canonicalPath.toByteArray(Charsets.UTF_8))
-        digest.update(":${source.length()}:${source.lastModified()}:".toByteArray(Charsets.UTF_8))
+        digest.update(canonicalPath.toByteArray(Charsets.UTF_8))
+        digest.update(":$fileLength:$fileModified:".toByteArray(Charsets.UTF_8))
         RandomAccessFile(source, "r").use { input ->
             val sampleSize = 64 * 1024
             val buffer = ByteArray(sampleSize)
@@ -698,8 +968,12 @@ internal class PdfDocumentEngine(context: Context) {
                 if (lastCount > 0) digest.update(buffer, 0, lastCount)
             }
         }
-        return digest.digest().joinToString("") { byte ->
+        val key = digest.digest().joinToString("") { byte ->
             "%02x".format(byte.toInt() and 0xff)
         }
+        synchronized(cacheKeyLock) {
+            cacheKeyMemo[canonicalPath] = CacheKeyRecord(fileLength, fileModified, key)
+        }
+        return key
     }
 }

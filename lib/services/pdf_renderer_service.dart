@@ -60,9 +60,28 @@ abstract interface class PdfRendererGateway {
     required String filePath,
     required int pageIndex,
     required int widthPx,
+    int? maxHeightPx,
+    bool prefetch = false,
+  });
+
+  Future<String?> renderPageRegion({
+    required String filePath,
+    required int pageIndex,
+    required int widthPx,
+    required int heightPx,
+    required double cropLeft,
+    required double cropTop,
+    required double cropWidth,
+    required double cropHeight,
   });
 
   Future<void> clearFileCache(String filePath);
+
+  Future<void> closeDocument(String filePath);
+
+  Future<void> cancelSearch();
+
+  Future<void> cancelPendingRenders();
 
   Future<List<PdfTextSearchResult>> searchText({
     required String filePath,
@@ -126,15 +145,51 @@ class PlatformPdfRendererGateway implements PdfRendererGateway {
     required String filePath,
     required int pageIndex,
     required int widthPx,
+    int? maxHeightPx,
+    bool prefetch = false,
   }) => PdfRendererService.renderPage(
     filePath: filePath,
     pageIndex: pageIndex,
     widthPx: widthPx,
+    maxHeightPx: maxHeightPx,
+    prefetch: prefetch,
+  );
+
+  @override
+  Future<String?> renderPageRegion({
+    required String filePath,
+    required int pageIndex,
+    required int widthPx,
+    required int heightPx,
+    required double cropLeft,
+    required double cropTop,
+    required double cropWidth,
+    required double cropHeight,
+  }) => PdfRendererService.renderPageRegion(
+    filePath: filePath,
+    pageIndex: pageIndex,
+    widthPx: widthPx,
+    heightPx: heightPx,
+    cropLeft: cropLeft,
+    cropTop: cropTop,
+    cropWidth: cropWidth,
+    cropHeight: cropHeight,
   );
 
   @override
   Future<void> clearFileCache(String filePath) =>
       PdfRendererService.clearFileCache(filePath);
+
+  @override
+  Future<void> closeDocument(String filePath) =>
+      PdfRendererService.closeDocument(filePath);
+
+  @override
+  Future<void> cancelSearch() => PdfRendererService.cancelSearch();
+
+  @override
+  Future<void> cancelPendingRenders() =>
+      PdfRendererService.cancelPendingRenders();
 
   @override
   Future<List<PdfTextSearchResult>> searchText({
@@ -245,11 +300,15 @@ class PdfRendererService {
     required String filePath,
     required int pageIndex,
     required int widthPx,
+    int? maxHeightPx,
+    bool prefetch = false,
   }) async {
     final path = await _channel.invokeMethod<String>('renderPage', {
       'filePath': filePath,
       'pageIndex': pageIndex,
       'widthPx': widthPx,
+      'maxHeightPx': ?maxHeightPx,
+      if (prefetch) 'prefetch': true,
     });
     if (path == null || path.isEmpty) {
       throw const FormatException('PDF 页面渲染失败');
@@ -257,8 +316,57 @@ class PdfRendererService {
     return path;
   }
 
+  static Future<String?> renderPageRegion({
+    required String filePath,
+    required int pageIndex,
+    required int widthPx,
+    required int heightPx,
+    required double cropLeft,
+    required double cropTop,
+    required double cropWidth,
+    required double cropHeight,
+  }) async {
+    final path = await _channel.invokeMethod<String>('renderPageRegion', {
+      'filePath': filePath,
+      'pageIndex': pageIndex,
+      'widthPx': widthPx,
+      'maxHeightPx': heightPx,
+      'cropLeft': cropLeft,
+      'cropTop': cropTop,
+      'cropWidth': cropWidth,
+      'cropHeight': cropHeight,
+    });
+    return path == null || path.isEmpty ? null : path;
+  }
+
   static Future<void> clearFileCache(String filePath) async {
     await _channel.invokeMethod<void>('clearFileCache', {'filePath': filePath});
+  }
+
+  static Future<void> closeDocument(String filePath) async {
+    try {
+      await _channel.invokeMethod<void>('closeDocument', {
+        'filePath': filePath,
+      });
+    } on Object {
+      // Best-effort native resource release on screen exit.
+    }
+  }
+
+  static Future<void> cancelSearch() async {
+    try {
+      await _channel.invokeMethod<void>('cancelSearch');
+    } on Object {
+      // Best-effort cancellation.
+    }
+  }
+
+  static Future<void> cancelPendingRenders() async {
+    try {
+      await _channel.invokeMethod<void>('cancelPendingRenders');
+    } on Object {
+      // Best-effort cancellation.
+    }
   }
 
   static Future<List<PdfTextSearchResult>> searchText({

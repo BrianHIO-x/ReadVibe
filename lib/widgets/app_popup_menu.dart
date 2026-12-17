@@ -298,6 +298,9 @@ class _PopoverMenuSurface<T> extends StatelessWidget {
             colors.headerBg,
           )
         : colors.headerBg;
+    final hasAnyLeading = entries.any(
+      (entry) => entry.selected || entry.icon != null,
+    );
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -351,6 +354,7 @@ class _PopoverMenuSurface<T> extends StatelessWidget {
                     child: _PopoverMenuItem<T>(
                       entry: entries[i],
                       colors: colors,
+                      showLeadingSlot: hasAnyLeading,
                       onTap: () => onSelect(entries[i].value),
                     ),
                   ),
@@ -368,11 +372,13 @@ class _PopoverMenuItem<T> extends StatefulWidget {
   const _PopoverMenuItem({
     required this.entry,
     required this.colors,
+    required this.showLeadingSlot,
     required this.onTap,
   });
 
   final AppMenuEntry<T> entry;
   final ReaderThemeColors colors;
+  final bool showLeadingSlot;
   final VoidCallback onTap;
 
   @override
@@ -417,14 +423,19 @@ class _PopoverMenuItemState<T> extends State<_PopoverMenuItem<T>> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(
-                  width: 28,
-                  child: entry.selected
-                      ? Icon(Icons.check_rounded, size: 19, color: colors.accent)
-                      : entry.icon != null
-                      ? Icon(entry.icon, size: 19, color: colors.secondary)
-                      : null,
-                ),
+                if (widget.showLeadingSlot)
+                  SizedBox(
+                    width: 28,
+                    child: entry.selected
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 19,
+                            color: colors.accent,
+                          )
+                        : entry.icon != null
+                        ? Icon(entry.icon, size: 19, color: colors.secondary)
+                        : null,
+                  ),
                 Flexible(
                   child: Text(
                     entry.label,

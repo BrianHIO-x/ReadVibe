@@ -106,8 +106,13 @@ class LocalDirectoryListing {
 class StorageVaultChannel {
   static const _channel = MethodChannel('com.readvibe.app/storage_vault');
 
-  static Future<VaultTreeAccess?> pickTree() async {
-    final raw = await _channel.invokeMapMethod<Object?, Object?>('pickTree');
+  static Future<VaultTreeAccess?> pickTree({String? initialTreeUri}) async {
+    final raw = await _channel.invokeMapMethod<Object?, Object?>(
+      'pickTree',
+      initialTreeUri == null || initialTreeUri.isEmpty
+          ? null
+          : <String, Object?>{'initialTreeUri': initialTreeUri},
+    );
     return VaultTreeAccess.fromMap(raw);
   }
 

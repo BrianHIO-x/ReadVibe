@@ -97,20 +97,20 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
       _busy = true;
       _busyMessage = '正在授权守护目录...';
     });
+    VaultStatus? boundStatus;
     try {
       final status = await widget.privateShelf.runWithSystemDialog(
         widget.vaultService.bindFolder,
       );
       if (!mounted) return;
       if (status == null) return;
+      boundStatus = status;
       setState(() => _status = status);
       AppToast.success(
         context,
         '已绑定「${status.config.displayName ?? '守护目录'}」',
         colors: widget.colors,
       );
-      // Kick off an immediate first sync so the bound folder is populated right away.
-      unawaited(_syncNow(silentIfEmpty: true));
     } on PlatformException catch (error) {
       if (mounted) {
         AppToast.error(
@@ -127,6 +127,9 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
         });
       }
     }
+    if (boundStatus != null && mounted) {
+      await _afterFolderBound(boundStatus);
+    }
   }
 
   Future<void> _pickDirectFolder() async {
@@ -141,16 +144,17 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
       _busy = true;
       _busyMessage = '正在绑定守护目录...';
     });
+    VaultStatus? boundStatus;
     try {
       final status = await widget.vaultService.bindDirectFolder(selectedPath);
       if (!mounted || status == null) return;
+      boundStatus = status;
       setState(() => _status = status);
       AppToast.success(
         context,
         '已绑定「${status.config.displayName ?? '守护目录'}」',
         colors: widget.colors,
       );
-      unawaited(_syncNow(silentIfEmpty: true));
     } on PlatformException catch (error) {
       if (mounted) {
         AppToast.error(
@@ -167,6 +171,41 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
         });
       }
     }
+    if (boundStatus != null && mounted) {
+      await _afterFolderBound(boundStatus);
+    }
+  }
+
+  Future<void> _afterFolderBound(VaultStatus status) async {
+    if (!mounted) return;
+    if (status.vaultExists && status.bookCount > 0) {
+      final wantRestore = await showAppDialog<bool>(
+        context: context,
+        colors: widget.colors,
+        builder: (dialogContext) => AppDialog(
+          title: const Text('发现已有守护备份'),
+          content: Text(
+            '所选目录中已存在 ${status.bookCount} 本书的守护备份。是否立即从该目录恢复数据？（选择「稍后」将保留目录内旧备份，暂不自动覆盖）',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('稍后'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('立即恢复'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (wantRestore == true) {
+        await _restoreFromVault();
+      }
+      return;
+    }
+    await _syncNow(silentIfEmpty: true);
   }
 
   Future<void> _chooseFolderMode() async {
@@ -552,25 +591,31 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                     ],
                   ),
                 ),
+              Divider(height: 1, color: colors.border),
               Flexible(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.lg,
-                    AppSpacing.sm,
-                    AppSpacing.lg,
-                    AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  child: AppTabTransition(
-                    index: _tab,
-                    child: _tab == 0
-                        ? KeyedSubtree(
-                            key: const ValueKey<int>(0),
-                            child: _buildVaultTab(colors, danger),
-                          )
-                        : KeyedSubtree(
-                            key: const ValueKey<int>(1),
-                            child: _buildZipTab(colors),
-                          ),
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.sm,
+                      AppSpacing.lg,
+                      AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: AppTabTransition(
+                      index: _tab,
+                      child: _tab == 0
+                          ? KeyedSubtree(
+                              key: const ValueKey<int>(0),
+                              child: _buildVaultTab(colors, danger),
+                            )
+                          : KeyedSubtree(
+                              key: const ValueKey<int>(1),
+                              child: _buildZipTab(colors),
+                            ),
+                    ),
                   ),
                 ),
               ),
@@ -623,12 +668,14 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -679,13 +726,14 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                       '设备可用 ${_formatBytes(status.freeDeviceBytes)}',
                       style: TextStyle(fontSize: 12, color: colors.secondary),
                     ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: AppSpacing.sm),
               Text(
                 isBound
                     ? '${config.displayName ?? '守护目录'}/ReadVibe_Vault'
-                    : '选择如 Download 或 Documents 下的文件夹作为本地守护目录。卸载重装 ReadVibe 后，重新授权该目录即可一键找回书籍、划线笔记与阅读进度。',
+                    : '推荐选择「Documents」或新建专属子文件夹（如 ReadVibe）作为本地守护目录。Android 11+ 系统禁止直接选择内部存储或 Download 根目录，若系统提示无法使用此文件夹，请点进 Documents 或点右上角新建文件夹后再选。',
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.45,
@@ -695,11 +743,13 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
               ),
               if (isBound) ...[
                 const SizedBox(height: AppSpacing.sm),
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: 2,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: 2,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
                     Text(
                       '已备份 ${status?.bookCount ?? 0} 本书'
                       '${(status?.privateBookCount ?? 0) > 0 ? '（含隐私 ${status!.privateBookCount} 本）' : ''}',
@@ -712,6 +762,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                       style: TextStyle(fontSize: 12, color: colors.secondary),
                     ),
                   ],
+                ),
                 ),
                 if (quotaBytes > 0) ...[
                   const SizedBox(height: 6),
@@ -896,17 +947,24 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                 onChanged: _busy
                     ? null
                     : (value) async {
+                        if (value &&
+                            widget.privateShelf.configured &&
+                            !widget.privateShelf.isOpen) {
+                          final verified = await widget.privateShelf
+                              .ensureUnlocked('验证以开启隐私书架外部守护同步');
+                          if (!verified || !mounted) return;
+                        }
                         setState(() {
                           _busy = true;
                           _busyMessage = value
-                              ? '正在保存设置...'
+                              ? '正在保存设置并同步...'
                               : '正在清理守护目录中的隐私书籍备份...';
                         });
                         try {
                           await widget.vaultService.setIncludePrivate(value);
                           await _refreshStatus();
                           if (mounted && !value) {
-                            AppToast.info(
+                            AppToast.success(
                               context,
                               '已停止同步并清理守护目录中的隐私书籍',
                               colors: widget.colors,

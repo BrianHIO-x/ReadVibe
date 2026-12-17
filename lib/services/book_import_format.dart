@@ -95,7 +95,18 @@ BookFormat detectBookImportFormat({
     if (named != null) return _bookFormat(named);
     throw const FormatException(unsupportedBookFormatMessage);
   }
-  if (_isPdfHeader(header)) return BookFormat.pdf;
+  if (_isPdfHeader(header)) {
+    final startsWithPdfMagic =
+        header.length >= 5 &&
+        header[0] == 0x25 &&
+        header[1] == 0x50 &&
+        header[2] == 0x44 &&
+        header[3] == 0x46 &&
+        header[4] == 0x2d;
+    if (startsWithPdfMagic || named != _DetectedImport.txt) {
+      return BookFormat.pdf;
+    }
+  }
   if (_isZipHeader(header)) {
     final zipFormat = _formatFromZip(path, bytes);
     if (zipFormat != null) return _bookFormat(zipFormat);

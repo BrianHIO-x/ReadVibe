@@ -431,8 +431,7 @@ String _resolveDocxMainDocumentPath(Map<String, ArchiveFile> archiveFiles) {
       final type = _wordAttribute(rel, 'Type').toLowerCase();
       final target = _wordAttribute(rel, 'Target');
       if (target.isEmpty) continue;
-      if (type.endsWith('/officedocument') ||
-          type.contains('/officedocument')) {
+      if (type.endsWith('/officedocument')) {
         final resolved = _normalizeWordArchivePath(
           target.replaceAll(r'\', '/'),
         );

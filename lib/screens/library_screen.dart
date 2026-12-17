@@ -305,11 +305,11 @@ class _LibraryScreenState extends State<LibraryScreen>
       .where((book) => book.isPrivate == _privateMode)
       .toList(growable: false);
 
-  List<Book> get _visibleBooks {
+  List<Book> _filterVisibleBooks(List<Book> shelfBooks) {
     final query = foldFullWidth(
       _librarySearchController.text,
     ).trim().toLowerCase();
-    final filtered = _shelfBooks
+    final filtered = shelfBooks
         .where((book) {
           if (_selectedGroup != null && !book.groups.contains(_selectedGroup)) {
             return false;
@@ -608,7 +608,12 @@ class _LibraryScreenState extends State<LibraryScreen>
         if (errors.isNotEmpty && importedCount == 0) {
           _showError(errors.first);
         } else if (errors.isNotEmpty) {
-          _showMessage('已导入 $importedCount 本，${errors.length} 个文件失败：${errors.first}');
+          AppToast.info(
+            context,
+            '已导入 $importedCount 本，${errors.length} 个文件失败：${errors.first}',
+            colors: _feedbackColors,
+            icon: Icons.warning_amber_rounded,
+          );
         } else if (batch.files.length > 1 && importedCount > 1) {
           _showMessage('已导入 $importedCount 本书');
         }
@@ -1049,7 +1054,17 @@ class _LibraryScreenState extends State<LibraryScreen>
                 colors: colors,
                 onChange: (newSettings) {
                   setSheetState(() => sheetSettings = newSettings);
-                  if (mounted) setState(() => _settings = newSettings);
+                  if (mounted) {
+                    setState(() => _settings = newSettings);
+                    _privateShelf.gate.updateColors(
+                      AppTheme.getReaderTheme(
+                        newSettings.theme,
+                        systemBrightness: MediaQuery.platformBrightnessOf(
+                          this.context,
+                        ),
+                      ),
+                    );
+                  }
                   _updateController.syncAutomaticUpdateCheck();
                   _persistSettings(newSettings);
                 },
@@ -1169,14 +1184,6 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  List<Book> get _selectedBooks {
-    final ids = _selection.selectedIds;
-    return <Book>[
-      for (final book in _shelfBooks)
-        if (ids.contains(book.id)) book,
-    ];
-  }
-
   Future<void> _assignGroups(List<Book> targets) async {
     if (targets.isEmpty) return;
     final saved = await showAssignBookGroupsSheet(
@@ -1273,10 +1280,12 @@ class _LibraryScreenState extends State<LibraryScreen>
       _selection.exit();
       await _loadData();
       _vaultService.scheduleAutoSync();
-      if (mounted && books.length > 1) {
+      if (mounted) {
         AppToast.info(
           context,
-          '已删除 ${books.length} 本书',
+          singleTitle != null
+              ? '已删除「$singleTitle」'
+              : '已删除 ${books.length} 本书',
           colors: _feedbackColors,
           icon: Icons.delete_outline_rounded,
         );
@@ -1724,7 +1733,22 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
     if (delete != true) return;
     await _storage.deleteBook(book.id);
-    if (mounted) await _loadData();
+    await _sessionStore.clearIfBook(
+      <String>[book.id],
+      stayInPrivateShelf: _privateMode,
+    );
+    if (mounted) {
+      await _loadData();
+      _vaultService.scheduleAutoSync();
+      if (mounted) {
+        AppToast.info(
+          context,
+          '已删除「${book.title}」',
+          colors: _feedbackColors,
+          icon: Icons.delete_outline_rounded,
+        );
+      }
+    }
   }
 
   Future<void> _openBookFromCover(Book book, GlobalKey coverKey) async {
@@ -1736,7 +1760,12 @@ class _LibraryScreenState extends State<LibraryScreen>
       return;
     }
     if (availability == BookAvailability.resourceMissing) {
-      _showError('这本 EPUB 的图片资源已丢失，正文仍可继续阅读');
+      AppToast.info(
+        context,
+        '这本 EPUB 的图片资源已丢失，正文仍可继续阅读',
+        colors: _feedbackColors,
+        icon: Icons.image_not_supported_outlined,
+      );
     }
     _openingBook = true;
     try {
@@ -1770,7 +1799,13 @@ class _LibraryScreenState extends State<LibraryScreen>
       _settings.theme,
       systemBrightness: MediaQuery.platformBrightnessOf(context),
     );
-    final selectedBooks = _selectedBooks;
+    final shelfBooks = _shelfBooks;
+    final visibleBooks = _filterVisibleBooks(shelfBooks);
+    final selectedBooks = _selection.isSelecting
+        ? shelfBooks
+              .where((book) => _selection.isSelected(book.id))
+              .toList(growable: false)
+        : const <Book>[];
     final content = AppOverlayTheme(
       colors: colors,
       child: DefaultTextStyle.merge(
@@ -1801,9 +1836,18 @@ class _LibraryScreenState extends State<LibraryScreen>
                             ]
                           : const [],
                     ),
-                    child: _buildLibraryHeader(colors),
+                    child: _buildLibraryHeader(
+                      colors,
+                      visibleBooks: visibleBooks,
+                    ),
                   ),
-                  Expanded(child: _buildShelfContent(colors)),
+                  Expanded(
+                    child: _buildShelfContent(
+                      colors,
+                      shelfBooks: shelfBooks,
+                      visibleBooks: visibleBooks,
+                    ),
+                  ),
                   AnimatedSize(
                     duration: AppMotion.normal,
                     curve: AppMotion.controlCurve,
@@ -1874,9 +1918,12 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  Widget _buildLibraryHeader(ReaderThemeColors colors) {
+  Widget _buildLibraryHeader(
+    ReaderThemeColors colors, {
+    required List<Book> visibleBooks,
+  }) {
     final selecting = _selection.isSelecting;
-    final visibleIds = <String>[for (final book in _visibleBooks) book.id];
+    final visibleIds = <String>[for (final book in visibleBooks) book.id];
     final allSelected = _selection.isAllSelected(visibleIds);
 
     return Padding(
@@ -2242,99 +2289,147 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   Widget _buildEmptyState(ReaderThemeColors colors) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AnimatedBuilder(
-            animation: _emptyIconController,
-            builder: (context, child) {
-              final t = Curves.easeInOut.transform(_emptyIconController.value);
-              return Transform.translate(
-                offset: Offset(0, t * -6),
-                child: child,
-              );
-            },
-            child: Icon(
-              Icons.menu_book_outlined,
-              size: 64,
-              color: colors.secondary.withValues(alpha: 0.72),
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: math.max(
+              0.0,
+              constraints.maxHeight -
+                  AppSpacing.lg -
+                  AppSpacing.xl -
+                  MediaQuery.paddingOf(context).bottom,
             ),
           ),
-          const SizedBox(height: AppSpacing.lg),
-          Text(
-            _privateMode ? '隐私书架还没有书籍' : '还没有书籍',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: colors.text,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedBuilder(
+                  animation: _emptyIconController,
+                  builder: (context, child) {
+                    final t = Curves.easeInOut.transform(
+                      _emptyIconController.value,
+                    );
+                    return Transform.translate(
+                      offset: Offset(0, t * -6),
+                      child: child,
+                    );
+                  },
+                  child: Icon(
+                    Icons.menu_book_outlined,
+                    size: 64,
+                    color: colors.secondary.withValues(alpha: 0.72),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                Text(
+                  _privateMode ? '隐私书架还没有书籍' : '还没有书籍',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: colors.text,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                  ),
+                  child: Text(
+                    _privateMode
+                        ? '长按普通书架里的书籍可以移动到这里，也可以直接导入新书'
+                        : '点击下方按钮，导入 TXT、EPUB、MOBI/AZW、PDF 或 Word 文档',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, color: colors.secondary),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xl),
+                ElevatedButton.icon(
+                  onPressed: _importing ? null : _importBook,
+                  icon: Icon(
+                    _importing ? Icons.hourglass_empty : Icons.add,
+                    size: 18,
+                  ),
+                  label: Text(_importing ? _importLabel(compact: false) : '导入书籍'),
+                  style: AppButtonStyles.filledOverride(
+                    colors,
+                    backgroundColor: colors.accent,
+                    foregroundColor: AppOverlayTheme.onAccent(colors),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.xl,
+                      vertical: AppSpacing.md,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: AppSpacing.sm),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
-            child: Text(
-              _privateMode
-                  ? '长按普通书架里的书籍可以移动到这里，也可以直接导入新书'
-                  : '点击下方按钮，导入 TXT、EPUB、MOBI/AZW、PDF 或 Word 文档',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: colors.secondary),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xl),
-          ElevatedButton.icon(
-            onPressed: _importing ? null : _importBook,
-            icon: Icon(
-              _importing ? Icons.hourglass_empty : Icons.add,
-              size: 18,
-            ),
-            label: Text(_importing ? _importLabel(compact: false) : '导入书籍'),
-            style: AppButtonStyles.filledOverride(
-              colors,
-              backgroundColor: colors.accent,
-              foregroundColor: AppOverlayTheme.onAccent(colors),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.xl,
-                vertical: AppSpacing.md,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNoShelfResults(ReaderThemeColors colors) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.search_off_rounded, size: 48, color: colors.secondary),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              '没有符合条件的书籍',
-              style: TextStyle(
-                color: colors.text,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            OutlinedButton(
-              onPressed: _hasAnyShelfConstraint
-                  ? _clearShelfQueryAndFilter
-                  : null,
-              child: const Text('清除搜索和筛选'),
-            ),
-          ],
         ),
       ),
     );
   }
 
-  Widget _buildShelfContent(ReaderThemeColors colors) {
+  Widget _buildNoShelfResults(ReaderThemeColors colors) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: math.max(
+              0.0,
+              constraints.maxHeight -
+                  AppSpacing.xl * 2 -
+                  MediaQuery.paddingOf(context).bottom,
+            ),
+          ),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.search_off_rounded, size: 48, color: colors.secondary),
+                const SizedBox(height: AppSpacing.md),
+                Text(
+                  '没有符合条件的书籍',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: colors.text,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                OutlinedButton(
+                  onPressed: _hasAnyShelfConstraint
+                      ? _clearShelfQueryAndFilter
+                      : null,
+                  child: const Text('清除搜索和筛选'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShelfContent(
+    ReaderThemeColors colors, {
+    required List<Book> shelfBooks,
+    required List<Book> visibleBooks,
+  }) {
     if (_restoringSession) {
       return ColoredBox(
         key: const ValueKey('restoring-session'),
@@ -2347,13 +2442,13 @@ class _LibraryScreenState extends State<LibraryScreen>
         child: CircularProgressIndicator(),
       );
     }
-    if (_shelfBooks.isEmpty) {
+    if (shelfBooks.isEmpty) {
       return KeyedSubtree(
         key: ValueKey('empty-$_privateMode'),
         child: _buildEmptyState(colors),
       );
     }
-    if (!_reorderMode && _visibleBooks.isEmpty) {
+    if (!_reorderMode && visibleBooks.isEmpty) {
       return KeyedSubtree(
         key: const ValueKey('no-shelf-results'),
         child: _buildNoShelfResults(colors),
@@ -2361,14 +2456,22 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     return KeyedSubtree(
       key: const ValueKey('library-grid'),
-      child: _buildBookGrid(colors),
+      child: _buildBookGrid(
+        colors,
+        shelfBooks: shelfBooks,
+        visibleBooks: visibleBooks,
+      ),
     );
   }
 
-  Widget _buildBookGrid(ReaderThemeColors colors) {
+  Widget _buildBookGrid(
+    ReaderThemeColors colors, {
+    required List<Book> shelfBooks,
+    required List<Book> visibleBooks,
+  }) {
     if (_reorderMode) {
       return LibraryReorderGrid(
-        books: _shelfBooks,
+        books: shelfBooks,
         progressMap: _progressMap,
         availabilityMap: _availabilityMap,
         colors: colors,
@@ -2383,7 +2486,7 @@ class _LibraryScreenState extends State<LibraryScreen>
         onDragEnd: _finishBookDrag,
       );
     }
-    final books = _visibleBooks;
+    final books = visibleBooks;
     final selecting = _selection.isSelecting;
 
     return LayoutBuilder(

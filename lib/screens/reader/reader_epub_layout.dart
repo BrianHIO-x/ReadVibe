@@ -61,18 +61,33 @@ class ReaderEpubLinkRegistry {
       final local = root.globalToLocal(globalPosition);
       if ((Offset.zero & root.size).inflate(6).contains(local)) {
         final pos = root.getPositionForOffset(local);
+        final plainLength = root.text
+            .toPlainText(includeSemanticsLabels: false)
+            .length;
+        bool isNearGlyph(int charIndex) {
+          if (charIndex < 0 || charIndex >= plainLength) return false;
+          final boxes = root.getBoxesForSelection(
+            TextSelection(baseOffset: charIndex, extentOffset: charIndex + 1),
+          );
+          for (final box in boxes) {
+            if (box.toRect().inflate(6).contains(local)) return true;
+          }
+          return false;
+        }
+
         final span = root.text.getSpanForPosition(pos);
         if (span is TextSpan && span.recognizer != null) {
           final target = links[span.recognizer!];
-          if (target != null) return target;
+          if (target != null && isNearGlyph(pos.offset)) return target;
         }
         if (pos.offset > 0) {
+          final prevOffset = pos.offset - 1;
           final prevSpan = root.text.getSpanForPosition(
-            TextPosition(offset: pos.offset - 1),
+            TextPosition(offset: prevOffset),
           );
           if (prevSpan is TextSpan && prevSpan.recognizer != null) {
             final target = links[prevSpan.recognizer!];
-            if (target != null) return target;
+            if (target != null && isNearGlyph(prevOffset)) return target;
           }
         }
       }
@@ -244,6 +259,7 @@ class ReaderEpubLayout {
     this.onOpenLink,
     this.linkRegistry,
     this.maxImageHeight = 560.0,
+    this.devicePixelRatio = 2.0,
     this.locale,
   });
 
@@ -255,6 +271,7 @@ class ReaderEpubLayout {
   final void Function(EpubLinkTarget target)? onOpenLink;
   final ReaderEpubLinkRegistry? linkRegistry;
   final double maxImageHeight;
+  final double devicePixelRatio;
   final Locale? locale;
 
   String formatParagraph(EpubContentBlock block) {
@@ -799,6 +816,7 @@ class ReaderEpubLayout {
     double? itemExtent,
     List<ReaderNoteHighlightSpan> noteSpans = const <ReaderNoteHighlightSpan>[],
     ReaderNoteHighlightRegistry? noteHighlightRegistry,
+    ReaderSearchFlashSpan? searchFlash,
   }) {
     final mode = simulationPage
         ? ReaderReadingMode.simulation
@@ -844,15 +862,25 @@ class ReaderEpubLayout {
       final displayWidth = requestedWidth != null && requestedWidth > 0
           ? math.min(width, requestedWidth)
           : width;
+      final naturalImgHeight = imageHeight(
+        block,
+        width: innerWidth,
+        settings: settings,
+        mode: mode,
+      );
+      final decodeCacheWidth = (displayWidth * devicePixelRatio)
+          .round()
+          .clamp(128, 2400);
       content = SizedBox(
         width: displayWidth,
         height: simulationPage
-            ? metrics.content
-            : imageHeight(block, width: width, settings: settings, mode: mode),
+            ? math.min(metrics.content, naturalImgHeight)
+            : naturalImgHeight,
         child: path == null
             ? _imageFallback(block, themeColors)
             : Image.file(
                 File(path),
+                cacheWidth: decodeCacheWidth,
                 fit: BoxFit.contain,
                 alignment: Alignment.center,
                 filterQuality: FilterQuality.medium,
@@ -912,12 +940,13 @@ class ReaderEpubLayout {
         );
       }
       final isDarkTheme = themeColors.background.computeLuminance() < 0.35;
-      final decoratedText = noteSpans.isEmpty
+      final decoratedText = (noteSpans.isEmpty && searchFlash == null)
           ? text
           : ReaderAnnotatedParagraph(
               spans: noteSpans,
               isDarkTheme: isDarkTheme,
               registry: noteHighlightRegistry,
+              searchFlash: searchFlash,
               child: text,
             );
       final innerContentHeight = math.max(
@@ -1382,10 +1411,13 @@ class ReaderEpubLayout {
   }) {
     if (raw == null) return fallback;
     final publisher = Color(raw);
-    final first = publisher.computeLuminance() + 0.05;
+    final effective = publisher.a < 0.99
+        ? Color.alphaBlend(publisher, background)
+        : publisher;
+    final first = effective.computeLuminance() + 0.05;
     final second = background.computeLuminance() + 0.05;
     final contrast = first > second ? first / second : second / first;
-    return contrast >= 3 ? publisher : fallback;
+    return contrast >= 3 ? effective : fallback;
   }
 
   Widget _imageFallback(EpubContentBlock block, ReaderThemeColors themeColors) {

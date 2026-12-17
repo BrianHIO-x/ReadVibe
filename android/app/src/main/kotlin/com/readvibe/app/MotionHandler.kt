@@ -23,8 +23,10 @@ import io.flutter.plugin.common.MethodChannel
 class MotionHandler(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "com.readvibe.app/motion")
     private val powerManager = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+    @Volatile private var disposed = false
     private val powerSaveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (disposed) return
             if (powerManager.isPowerSaveMode) setHighRefreshRate(false)
             channel.invokeMethod("powerSaveModeChanged", powerManager.isPowerSaveMode)
         }
@@ -51,11 +53,12 @@ class MotionHandler(private val activity: Activity, messenger: BinaryMessenger) 
     }
 
     private fun setHighRefreshRate(active: Boolean) {
+        if (disposed) return
         val requested = active && !powerManager.isPowerSaveMode
         if (requested == highRefreshRate) return
         highRefreshRate = requested
         val modeId = if (requested) fastestModeId() else 0
-        val window = activity.window
+        val window = activity.window ?: return
         if (window.attributes.preferredDisplayModeId == modeId) return
         window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
     }
@@ -84,12 +87,13 @@ class MotionHandler(private val activity: Activity, messenger: BinaryMessenger) 
     }
 
     fun dispose() {
+        setHighRefreshRate(false)
+        disposed = true
         channel.setMethodCallHandler(null)
         try {
             activity.unregisterReceiver(powerSaveReceiver)
         } catch (_: IllegalArgumentException) {
             // Never registered, or already gone with the activity.
         }
-        setHighRefreshRate(false)
     }
 }

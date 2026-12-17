@@ -330,6 +330,7 @@ class ReaderPreferencesStore {
     final seenIds = <String>{for (final n in existing) n.id};
     final combined = List<ReaderNote>.of(existing);
     var changed = false;
+    List<ReaderBookmark>? pendingPrunedMarks;
 
     if (!isPdf) {
       final legacyMarks = await getBookmarks(bookId);
@@ -364,8 +365,14 @@ class ReaderPreferencesStore {
           changed = true;
         }
       }
+      List<ReaderBookmark>? prunedLegacyMarks;
       if (remainingMarks.length != legacyMarks.length) {
-        await saveBookmarks(bookId, remainingMarks);
+        prunedLegacyMarks = remainingMarks;
+      }
+      if (prunedLegacyMarks != null) {
+        // Defer bookmark pruning until after migrated notes are durably saved
+        // so a crash mid-migration can never lose user notes.
+        pendingPrunedMarks = prunedLegacyMarks;
       }
     }
 
@@ -419,6 +426,9 @@ class ReaderPreferencesStore {
       await saveNotes(bookId, combined);
     }
     await prefs.setBool('$_notesMigratedPrefix$bookId', true);
+    if (pendingPrunedMarks != null) {
+      await saveBookmarks(bookId, pendingPrunedMarks);
+    }
     return combined;
   }
 
@@ -429,14 +439,14 @@ class ReaderPreferencesStore {
         : (notes.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)))
               .take(maxReaderNotesPerBook)
               .toList();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('$_notesMigratedPrefix$bookId', true);
     await _setLatestString(
       '$_notesPrefix$bookId',
       jsonEncode([
         for (final note in sortedReaderNotes(capped)) note.toJson(),
       ]),
     );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('$_notesMigratedPrefix$bookId', true);
   }
 
   Future<Set<String>> getCollapsedTocGroups(String bookId) async {

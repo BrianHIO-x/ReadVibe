@@ -559,100 +559,105 @@ class _VaultDirectoryPickerSheetState
           )
         else
           Flexible(
-            child: ListView.separated(
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.sm,
-                vertical: AppSpacing.xs,
-              ),
-              itemCount: listing.directories.length,
-              separatorBuilder: (_, _) => Divider(
-                height: 1,
-                indent: 48,
-                endIndent: 12,
-                color: colors.border.withValues(alpha: 0.55),
-              ),
-              itemBuilder: (context, index) {
-                final item = listing.directories[index];
-                return PressableScale(
-                  enabled: !_busy,
-                  pressedScale: 0.985,
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _busy ? null : () => _openDirectory(item.path),
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      overlayColor: const WidgetStatePropertyAll(
-                        Colors.transparent,
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 11,
+            child: AppScrollEdgeFade(
+              color: colors.headerBg,
+              fadeTop: true,
+              fadeBottom: true,
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.sm,
+                  vertical: AppSpacing.xs,
+                ),
+                itemCount: listing.directories.length,
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  indent: 48,
+                  endIndent: 12,
+                  color: colors.border.withValues(alpha: 0.55),
+                ),
+                itemBuilder: (context, index) {
+                  final item = listing.directories[index];
+                  return PressableScale(
+                    enabled: !_busy,
+                    pressedScale: 0.985,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: _busy ? null : () => _openDirectory(item.path),
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        overlayColor: const WidgetStatePropertyAll(
+                          Colors.transparent,
                         ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              item.hasVault
-                                  ? Icons.folder_special_rounded
-                                  : Icons.folder_rounded,
-                              size: 22,
-                              color: item.hasVault
-                                  ? colors.accent
-                                  : colors.secondary,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                item.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: item.hasVault
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                  color: colors.text,
-                                ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                item.hasVault
+                                    ? Icons.folder_special_rounded
+                                    : Icons.folder_rounded,
+                                size: 22,
+                                color: item.hasVault
+                                    ? colors.accent
+                                    : colors.secondary,
                               ),
-                            ),
-                            if (item.hasVault) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.accent.withValues(
-                                    alpha: dark ? 0.22 : 0.12,
-                                  ),
-                                  borderRadius: BorderRadius.circular(
-                                    AppRadius.sm,
-                                  ),
-                                ),
+                              const SizedBox(width: 12),
+                              Expanded(
                                 child: Text(
-                                  '已有备份',
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.accent,
+                                    fontSize: 14,
+                                    fontWeight: item.hasVault
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: colors.text,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              if (item.hasVault) ...[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.accent.withValues(
+                                      alpha: dark ? 0.22 : 0.12,
+                                    ),
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.sm,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '已有备份',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.accent,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: colors.secondary.withValues(alpha: 0.7),
+                              ),
                             ],
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: colors.secondary.withValues(alpha: 0.7),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         Divider(height: 1, color: colors.border),
