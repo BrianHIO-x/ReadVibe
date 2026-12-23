@@ -8,6 +8,7 @@ internal enum class PdfOperation(
     PAGE_COUNT("getPageCount"),
     RENDER("renderPage"),
     RENDER_REGION("renderPageRegion"),
+    DETECT_CONTENT_BOUNDS("detectPageContentBounds"),
     CLEAR_CACHE("clearFileCache", mutatesDocument = true),
     CLOSE_DOCUMENT("closeDocument", mutatesDocument = true),
     SEARCH("searchText", analysis = true),
