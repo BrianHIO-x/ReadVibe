@@ -156,9 +156,6 @@ class ReaderSettings {
   final double warmEyeShield;
   final int eyeRestReminderMinutes;
   final double autoScrollSpeed;
-  final double ttsRate;
-  final double ttsPitch;
-  final String? ttsVoiceName;
   final bool showContinueReadingCard;
 
   const ReaderSettings({
@@ -184,9 +181,6 @@ class ReaderSettings {
     this.warmEyeShield = 0.0,
     this.eyeRestReminderMinutes = 0,
     this.autoScrollSpeed = 1.0,
-    this.ttsRate = 1.0,
-    this.ttsPitch = 1.0,
-    this.ttsVoiceName,
     this.showContinueReadingCard = true,
   });
 
@@ -211,7 +205,7 @@ class ReaderSettings {
   }
 
   /// Applies a curated human-comfort reading typography preset while keeping
-  /// unrelated preferences (theme, ergonomics, TTS, imported font files) intact.
+  /// unrelated preferences (theme, ergonomics, imported font files) intact.
   ReaderSettings applyPreset(ReadingComfortPreset preset) {
     return switch (preset) {
       ReadingComfortPreset.balanced => copyWith(
@@ -344,12 +338,8 @@ class ReaderSettings {
     double? warmEyeShield,
     int? eyeRestReminderMinutes,
     double? autoScrollSpeed,
-    double? ttsRate,
-    double? ttsPitch,
-    String? ttsVoiceName,
     bool? showContinueReadingCard,
     bool clearImportedFont = false,
-    bool clearTtsVoiceName = false,
   }) {
     return ReaderSettings(
       fontSize: fontSize != null
@@ -395,11 +385,6 @@ class ReaderSettings {
       autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed)
           .clamp(0.5, 3.0)
           .toDouble(),
-      ttsRate: (ttsRate ?? this.ttsRate).clamp(0.6, 2.5).toDouble(),
-      ttsPitch: (ttsPitch ?? this.ttsPitch).clamp(0.7, 1.4).toDouble(),
-      ttsVoiceName: clearTtsVoiceName
-          ? null
-          : _nonEmptyString(ttsVoiceName ?? this.ttsVoiceName),
       showContinueReadingCard:
           showContinueReadingCard ?? this.showContinueReadingCard,
     );
@@ -429,9 +414,6 @@ class ReaderSettings {
     'warmEyeShield': warmEyeShield,
     'eyeRestReminderMinutes': eyeRestReminderMinutes,
     'autoScrollSpeed': autoScrollSpeed,
-    'ttsRate': ttsRate,
-    'ttsPitch': ttsPitch,
-    'ttsVoiceName': ttsVoiceName,
     'showContinueReadingCard': showContinueReadingCard,
   };
 
@@ -522,19 +504,6 @@ class ReaderSettings {
         min: 0.5,
         max: 3.0,
       ),
-      ttsRate: _finiteDouble(
-        json['ttsRate'],
-        fallback: 1.0,
-        min: 0.6,
-        max: 2.5,
-      ),
-      ttsPitch: _finiteDouble(
-        json['ttsPitch'],
-        fallback: 1.0,
-        min: 0.7,
-        max: 1.4,
-      ),
-      ttsVoiceName: _nonEmptyString(json['ttsVoiceName']),
       showContinueReadingCard: json['showContinueReadingCard'] != false,
     );
   }
@@ -565,9 +534,6 @@ class ReaderSettings {
         other.warmEyeShield == warmEyeShield &&
         other.eyeRestReminderMinutes == eyeRestReminderMinutes &&
         other.autoScrollSpeed == autoScrollSpeed &&
-        other.ttsRate == ttsRate &&
-        other.ttsPitch == ttsPitch &&
-        other.ttsVoiceName == ttsVoiceName &&
         other.showContinueReadingCard == showContinueReadingCard;
   }
 
@@ -595,9 +561,6 @@ class ReaderSettings {
     warmEyeShield,
     eyeRestReminderMinutes,
     autoScrollSpeed,
-    ttsRate,
-    ttsPitch,
-    ttsVoiceName,
     showContinueReadingCard,
   ]);
 }

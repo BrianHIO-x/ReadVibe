@@ -42,12 +42,8 @@ class ReaderSettingsSheet extends StatefulWidget {
   /// Optional quick trigger for hands-free auto-scroll.
   final VoidCallback? onStartAutoScroll;
 
-  /// Optional quick trigger for offline listen-to-book (TTS).
-  final VoidCallback? onStartTts;
-
-  /// Optional active state flags for hands-free quick buttons.
+  /// Optional active state flag for the hands-free auto-scroll button.
   final bool autoScrollActive;
-  final bool ttsActive;
 
   const ReaderSettingsSheet({
     super.key,
@@ -60,9 +56,7 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.brightness,
     this.onBrightnessChanged,
     this.onStartAutoScroll,
-    this.onStartTts,
     this.autoScrollActive = false,
-    this.ttsActive = false,
   });
 
   static const _fontSizes = <double>[16.0, 18.0, 20.0, 22.0, 24.0];
@@ -381,8 +375,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   // ── Tab 1: 翻页 ──────────────────────────────────────────
 
   Widget _buildPageTurnTab() {
-    final hasHandsFree =
-        widget.onStartAutoScroll != null || widget.onStartTts != null;
+    final hasAutoScroll = widget.onStartAutoScroll != null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -525,35 +518,19 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           ],
         ),
 
-        if (hasHandsFree) ...[
+        if (hasAutoScroll) ...[
           const SizedBox(height: AppSpacing.md),
           _buildLabelRow('免手阅读', '解放双手'),
           const SizedBox(height: AppSpacing.xs + 2),
-          Row(
-            children: [
-              if (widget.onStartAutoScroll != null)
-                Expanded(
-                  child: _HandsFreeActionButton(
-                    icon: Icons.play_circle_outline_rounded,
-                    label: widget.autoScrollActive ? '滚屏中' : '自动滚屏',
-                    active: widget.autoScrollActive,
-                    colors: _colors,
-                    onTap: widget.onStartAutoScroll!,
-                  ),
-                ),
-              if (widget.onStartAutoScroll != null && widget.onStartTts != null)
-                const SizedBox(width: AppSpacing.sm),
-              if (widget.onStartTts != null)
-                Expanded(
-                  child: _HandsFreeActionButton(
-                    icon: Icons.headphones_rounded,
-                    label: widget.ttsActive ? '听书中' : '离线听书',
-                    active: widget.ttsActive,
-                    colors: _colors,
-                    onTap: widget.onStartTts!,
-                  ),
-                ),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: _HandsFreeActionButton(
+              icon: Icons.play_circle_outline_rounded,
+              label: widget.autoScrollActive ? '自动滚屏中' : '开启自动滚屏',
+              active: widget.autoScrollActive,
+              colors: _colors,
+              onTap: widget.onStartAutoScroll!,
+            ),
           ),
         ],
       ],

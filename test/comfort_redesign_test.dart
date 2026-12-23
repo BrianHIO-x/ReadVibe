@@ -73,9 +73,6 @@ void main() {
         warmEyeShield: 0.28,
         eyeRestReminderMinutes: 45,
         autoScrollSpeed: 1.75,
-        ttsRate: 1.35,
-        ttsPitch: 1.15,
-        ttsVoiceName: 'zh-CN-local-a',
         showContinueReadingCard: false,
       );
 
@@ -96,14 +93,11 @@ void main() {
       expect(restored.warmEyeShield, 0.28);
       expect(restored.eyeRestReminderMinutes, 45);
       expect(restored.autoScrollSpeed, 1.75);
-      expect(restored.ttsRate, 1.35);
-      expect(restored.ttsPitch, 1.15);
-      expect(restored.ttsVoiceName, 'zh-CN-local-a');
       expect(restored.showContinueReadingCard, isFalse);
 
-      final clearedVoice = restored.copyWith(clearTtsVoiceName: true);
-      expect(clearedVoice.ttsVoiceName, isNull);
-      expect(clearedVoice, isNot(equals(original)));
+      final toggled = restored.copyWith(volumeKeyPageTurn: true);
+      expect(toggled.volumeKeyPageTurn, isTrue);
+      expect(toggled, isNot(equals(original)));
     });
 
     test('v7 JSON migrates cleanly with safe defaults for all new v8 fields', () {
@@ -134,9 +128,6 @@ void main() {
       expect(parsed.warmEyeShield, 0.0);
       expect(parsed.eyeRestReminderMinutes, 0);
       expect(parsed.autoScrollSpeed, 1.0);
-      expect(parsed.ttsRate, 1.0);
-      expect(parsed.ttsPitch, 1.0);
-      expect(parsed.ttsVoiceName, isNull);
       expect(parsed.showContinueReadingCard, isTrue);
     });
 
@@ -147,28 +138,20 @@ void main() {
         'warmEyeShield': -0.5,
         'eyeRestReminderMinutes': 50,
         'autoScrollSpeed': 10.0,
-        'ttsRate': 0.1,
-        'ttsPitch': 5.0,
       });
       expect(clampedJson.extraDimLevel, 0.60);
       expect(clampedJson.warmEyeShield, 0.0);
       expect(clampedJson.eyeRestReminderMinutes, 45);
       expect(clampedJson.autoScrollSpeed, 3.0);
-      expect(clampedJson.ttsRate, 0.6);
-      expect(clampedJson.ttsPitch, 1.4);
 
       final clampedCopy = const ReaderSettings().copyWith(
         extraDimLevel: 1.5,
         warmEyeShield: 0.9,
         autoScrollSpeed: 0.1,
-        ttsRate: 9.0,
-        ttsPitch: 0.2,
       );
       expect(clampedCopy.extraDimLevel, 0.60);
       expect(clampedCopy.warmEyeShield, 0.40);
       expect(clampedCopy.autoScrollSpeed, 0.5);
-      expect(clampedCopy.ttsRate, 2.5);
-      expect(clampedCopy.ttsPitch, 0.7);
     });
 
     test('ReadingComfortPreset applyPreset and matchingPreset roundtrip across all 4 presets', () {
@@ -292,7 +275,6 @@ void main() {
       var current = const ReaderSettings();
       double? brightness = 0.65;
       var autoScrollStarted = 0;
-      var ttsStarted = 0;
 
       await tester.pumpWidget(
         _harness(
@@ -308,7 +290,6 @@ void main() {
                 brightness: brightness,
                 onBrightnessChanged: (v) => setInner(() => brightness = v),
                 onStartAutoScroll: () => autoScrollStarted++,
-                onStartTts: () => ttsStarted++,
               ),
             ),
           ),
@@ -344,12 +325,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(current.oneHandedTapMode, OneHandedTapMode.nextEverywhere);
 
-      await tester.ensureVisible(find.text('自动滚屏'));
-      await tester.tap(find.text('自动滚屏'));
-      await tester.tap(find.text('离线听书'));
+      await tester.ensureVisible(find.text('开启自动滚屏'));
+      await tester.tap(find.text('开启自动滚屏'));
       await tester.pumpAndSettle();
       expect(autoScrollStarted, 1);
-      expect(ttsStarted, 1);
+      expect(find.textContaining('听书'), findsNothing);
 
       // Switch to Tab 2 (护眼).
       await tester.tap(find.text('护眼'));
@@ -403,7 +383,6 @@ void main() {
                   brightness: 0.4,
                   onBrightnessChanged: (_) {},
                   onStartAutoScroll: () {},
-                  onStartTts: () {},
                 ),
               ),
             ),
