@@ -168,7 +168,21 @@ Future<void> _openSettings(WidgetTester tester) async {
   await _settle(tester, steps: 12);
 }
 
+const _pageTurnTabLabels = <String>{'分章', '仿真', '滚动', '仿真翻页', '平滑翻页'};
+const _eyeCareTabLabels = <String>{'系统', '浅色', '暖色', '深色', '纯黑'};
+
+Future<void> _selectSettingsTab(WidgetTester tester, String tabLabel) async {
+  await tester.tap(find.text(tabLabel).last);
+  await _settle(tester, steps: 8);
+}
+
 Future<void> _tapSettingChip(WidgetTester tester, String label) async {
+  final targetTab = _pageTurnTabLabels.contains(label)
+      ? '翻页'
+      : _eyeCareTabLabels.contains(label)
+      ? '护眼'
+      : '排版';
+  await _selectSettingsTab(tester, targetTab);
   final target = find.text(label).last;
   await tester.ensureVisible(target);
   await tester.pump(const Duration(milliseconds: 50));
@@ -417,6 +431,7 @@ void main() {
           .toList();
       expect(segmentedControls, isNotEmpty);
       // Both fontWeight ('细'/'中'/'粗') and pageMargin ('窄'/'中'/'宽') share label '中':
+      await _selectSettingsTab(tester, '排版');
       final mediumButtons = find.text('中');
       for (var m = 0; m < mediumButtons.evaluate().length; m++) {
         await tester.ensureVisible(mediumButtons.at(m));
@@ -482,6 +497,7 @@ void main() {
     await _tapSettingChip(tester, '宽');
     await _tapSettingChip(tester, '仿真');
     await _tapSettingChip(tester, '滚动');
+    await _selectSettingsTab(tester, '排版');
     final mediumButtons = find.text('中');
     for (var m = 0; m < mediumButtons.evaluate().length; m++) {
       await tester.ensureVisible(mediumButtons.at(m));

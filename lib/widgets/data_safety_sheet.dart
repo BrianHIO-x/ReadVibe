@@ -185,7 +185,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
         builder: (dialogContext) => AppDialog(
           title: const Text('发现已有守护备份'),
           content: Text(
-            '所选目录中已存在 ${status.bookCount} 本书的守护备份。是否立即从该目录恢复数据？（选择「稍后」将保留目录内旧备份，暂不自动覆盖）',
+            '目录内已有 ${status.bookCount} 本书的守护备份。是否立即恢复？（选「稍后」将保留旧备份，暂不覆盖）',
           ),
           actions: [
             TextButton(
@@ -216,18 +216,18 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
       builder: (sheetContext) => AppActionSheet(
         colors: widget.colors,
         title: '更换守护目录方式',
-        subtitle: '可按需选用系统目录授权或高级目录模式',
+        subtitle: '按需选择系统目录授权或应用内目录',
         children: [
           ListTile(
             leading: Icon(Icons.security_rounded, color: widget.colors.accent),
             title: const Text('系统目录选择器（SAF）'),
-            subtitle: const Text('零敏感存储权限，默认定位 Documents'),
+            subtitle: const Text('免敏感权限，推荐选 Documents 下子文件夹'),
             onTap: () => Navigator.pop(sheetContext, 'saf'),
           ),
           ListTile(
             leading: Icon(Icons.folder_copy_outlined, color: widget.colors.accent),
             title: const Text('应用内自选目录（高级）'),
-            subtitle: const Text('支持应用内浏览目录与自由建夹，需管理所有文件权限'),
+            subtitle: const Text('应用内浏览并建夹，需所有文件访问权限'),
             onTap: () => Navigator.pop(sheetContext, 'direct'),
           ),
         ],
@@ -322,9 +322,9 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '检测到 ${preview.bookCount} 本书'
-                  '${preview.privateBookCount > 0 ? '（含 ${preview.privateBookCount} 本隐私书）' : ''}'
-                  '、${preview.noteCount} 条笔记与 ${preview.bookmarkCount} 个书签。恢复采用合并策略，不会删除本地已有内容。',
+                  '发现 ${preview.bookCount} 本书'
+                  '${preview.privateBookCount > 0 ? '（含隐私 ${preview.privateBookCount} 本）' : ''}'
+                  '、${preview.noteCount} 条笔记与 ${preview.bookmarkCount} 个书签。合并恢复，不删除本地内容。',
                 ),
                 const SizedBox(height: AppSpacing.md),
                 if (preview.privateBookCount > 0)
@@ -475,7 +475,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
       builder: (dialogContext) => AppDialog(
         title: const Text('清空守护目录并解绑'),
         content: const Text(
-          '将删除所选文件夹内 ReadVibe_Vault 中的全部备份书籍与配置，并解除授权绑定（不会删除应用当前书架）。此操作不可撤销，确定继续？',
+          '将删除 ReadVibe_Vault 内全部外部备份并解绑（不影响本地书架）。操作不可撤销，确定继续？',
         ),
         actions: [
           TextButton(
@@ -733,7 +733,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
               Text(
                 isBound
                     ? '${config.displayName ?? '守护目录'}/ReadVibe_Vault'
-                    : '推荐选择「Documents」或新建专属子文件夹（如 ReadVibe）作为本地守护目录。Android 11+ 系统禁止直接选择内部存储或 Download 根目录，若系统提示无法使用此文件夹，请点进 Documents 或点右上角新建文件夹后再选。',
+                    : '请选择 Documents 或新建专属子文件夹（如 ReadVibe）。系统限制不可直选根目录或 Download。',
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.45,
@@ -929,7 +929,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                 colors: colors,
                 value: autoSync,
                 title: const Text('自动增量同步'),
-                subtitle: const Text('导入书籍、阅读退出、记笔记或调整书架后自动后台更新'),
+                subtitle: const Text('导入、退出阅读或记笔记后自动后台更新'),
                 onChanged: _busy
                     ? null
                     : (value) async {
@@ -943,7 +943,7 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
                 colors: colors,
                 value: config.includePrivate,
                 title: const Text('同步隐私书架'),
-                subtitle: const Text('默认关闭；关闭时会立即删除守护目录中的隐私书籍备份'),
+                subtitle: const Text('默认关闭；关闭将立即清除外部隐私备份'),
                 onChanged: _busy
                     ? null
                     : (value) async {
@@ -1058,10 +1058,10 @@ class _DataSafetySheetState extends State<_DataSafetySheet> {
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
-            '适合跨手机换机迁移或单独留档分享：将书籍正文、划线笔记、金句分类、书签、阅读进度、书架分组、自定义字体与阅读偏好打包为单个 .zip 文件，或从已保存的 .zip 文件无损合并恢复。',
+            '将书籍、笔记、进度与偏好打包为单个 .zip，方便换机迁移或无损合并恢复。',
             style: TextStyle(
               fontSize: 13,
-              height: 1.5,
+              height: 1.45,
               color: colors.secondary,
             ),
           ),

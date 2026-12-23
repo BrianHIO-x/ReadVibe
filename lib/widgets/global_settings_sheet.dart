@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import '../models/reader_settings.dart';
 import '../repositories/reader_repositories.dart';
 import '../services/system_text_action_service.dart';
+import '../theme/app_motion.dart';
+import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'app_micro_interactions.dart';
 import 'app_sheet.dart';
 import 'app_switch.dart';
 import 'app_toast.dart';
@@ -30,6 +33,11 @@ class GlobalSettingsSheet extends StatelessWidget {
   final VoidCallback? onOpenBackup;
   final VoidCallback? onOpenNotes;
 
+  /// Optional local reading habit summary displayed in the quiet top card.
+  final int? todayReadingMinutes;
+  final int? readingStreakDays;
+  final int? totalReadingMinutes;
+
   const GlobalSettingsSheet({
     super.key,
     required this.settings,
@@ -46,11 +54,14 @@ class GlobalSettingsSheet extends StatelessWidget {
     required this.onPrivateShelfSettings,
     this.onOpenBackup,
     this.onOpenNotes,
+    this.todayReadingMinutes,
+    this.readingStreakDays,
+    this.totalReadingMinutes,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isDark = colors.background.computeLuminance() < 0.35;
+    final isDark = AppOverlayTheme.isDark(colors);
     return Material(
       color: colors.headerBg,
       surfaceTintColor: Colors.transparent,
@@ -75,320 +86,495 @@ class GlobalSettingsSheet extends StatelessWidget {
           0,
         ),
         child: SafeArea(
-        top: false,
-        right: false,
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '设置',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: colors.text,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '关闭',
-                  onPressed: () => Navigator.pop(context),
-                  icon: Icon(Icons.close, color: colors.secondary),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Divider(height: 1, color: colors.border),
-            Expanded(
-              child: AppScrollEdgeFade(
-                color: colors.headerBg,
-                fadeTop: true,
-                fadeBottom: true,
-                topHeight: 16,
-                bottomHeight: 16,
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.only(
-                    top: AppSpacing.md,
-                    bottom: AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '隐私书架',
+          top: false,
+          right: false,
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '设置',
                       style: TextStyle(
-                        color: colors.text,
-                        fontSize: 15,
+                        fontSize: 22,
                         fontWeight: FontWeight.w700,
+                        color: colors.text,
                       ),
                     ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      !privateShelfConfigured
-                          ? '设置 6 位数字密码之后，就可以把书籍移入隐私书架。'
-                          : privateShelfOpen
-                          ? '离开应用以后，隐私书架会自动锁上。'
-                          : '进入隐私书架之前，需要验证密码或已开启的指纹、人脸。',
-                      style: TextStyle(
-                        color: colors.secondary,
-                        fontSize: 12,
-                        height: 1.5,
-                      ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(context),
+                    icon: Icon(Icons.close, color: colors.secondary),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Divider(height: 1, color: colors.border),
+              Expanded(
+                child: AppScrollEdgeFade(
+                  color: colors.headerBg,
+                  fadeTop: true,
+                  fadeBottom: true,
+                  topHeight: 16,
+                  bottomHeight: 16,
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.only(
+                      top: AppSpacing.md,
+                      bottom:
+                          AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
                     ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Wrap(
-                      spacing: AppSpacing.sm,
-                      runSpacing: AppSpacing.xs,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        OutlinedButton.icon(
-                          onPressed: onPrivateShelf,
-                          icon: Icon(
+                        _ReadingTimeSummaryCard(
+                          colors: colors,
+                          todayMinutes: todayReadingMinutes ?? 0,
+                          streakDays: readingStreakDays ?? 0,
+                          totalMinutes: totalReadingMinutes ?? 0,
+                        ),
+                        const SizedBox(height: AppSpacing.xl),
+
+                        // ── 阅读体验 ──
+                        _sectionTitle('阅读体验'),
+                        const SizedBox(height: AppSpacing.sm),
+                        _groupedSurface(
+                          isDark: isDark,
+                          children: [
+                            AppSwitchTile(
+                              colors: colors,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              title: Text(
+                                '书架顶部“继续阅读”卡片',
+                                style: TextStyle(
+                                  color: colors.text,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '在书架顶部一键回到最近读过的书',
+                                style: TextStyle(
+                                  color: colors.secondary,
+                                  fontSize: 12,
+                                  height: 1.35,
+                                ),
+                              ),
+                              value: settings.showContinueReadingCard,
+                              onChanged: (enabled) => onChange(
+                                settings.copyWith(
+                                  showContinueReadingCard: enabled,
+                                ),
+                              ),
+                            ),
+                            Divider(
+                              height: 1,
+                              color: colors.border.withValues(alpha: 0.7),
+                            ),
+                            AppSwitchTile(
+                              colors: colors,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              title: Text(
+                                '启动时恢复上次阅读',
+                                style: TextStyle(
+                                  color: colors.text,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '打开应用自动回到上次阅读页（隐私书需验证）',
+                                style: TextStyle(
+                                  color: colors.secondary,
+                                  fontSize: 12,
+                                  height: 1.35,
+                                ),
+                              ),
+                              value: settings.autoResumeLastRead,
+                              onChanged: (enabled) => onChange(
+                                settings.copyWith(autoResumeLastRead: enabled),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.xl),
+
+                        // ── 全局字体 ──
+                        FontSettingsSection(
+                          settings: settings,
+                          colors: colors,
+                          onChange: onChange,
+                          onImportFont: onImportFont,
+                          prominentHeader: true,
+                        ),
+                        const SizedBox(height: AppSpacing.xs + 2),
+                        _sectionHint('应用于所有书籍的默认阅读字体。'),
+                        const SizedBox(height: AppSpacing.xl),
+
+                        // ── 隐私书架 ──
+                        _sectionTitle('隐私书架'),
+                        const SizedBox(height: AppSpacing.xs),
+                        _sectionHint(
+                          !privateShelfConfigured
+                              ? '设 6 位数字密码，独立保管私密书籍。'
+                              : privateShelfOpen
+                              ? '离开应用后隐私书架会自动上锁。'
+                              : '进入前需验证密码或已启用的生物识别。',
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          runSpacing: AppSpacing.xs,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: onPrivateShelf,
+                              icon: Icon(
+                                privateShelfOpen
+                                    ? Icons.lock_rounded
+                                    : Icons.lock_outline_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                !privateShelfConfigured
+                                    ? '设置隐私书架'
+                                    : privateShelfOpen
+                                    ? '锁上隐私书架'
+                                    : '进入隐私书架',
+                              ),
+                            ),
+                            if (privateShelfConfigured)
+                              TextButton(
+                                onPressed: onPrivateShelfSettings,
+                                child: const Text('验证方式与密码'),
+                              ),
+                          ],
+                        ),
+
+                        if (onOpenNotes != null) ...[
+                          const SizedBox(height: AppSpacing.xl),
+                          _sectionTitle('阅读笔记'),
+                          const SizedBox(height: AppSpacing.xs),
+                          _sectionHint(
                             privateShelfOpen
-                                ? Icons.lock_rounded
-                                : Icons.lock_outline_rounded,
+                                ? '集中查看隐私书架内的划线与批注。'
+                                : '集中查看划线、想法与金句卡片。',
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          OutlinedButton.icon(
+                            onPressed: onOpenNotes,
+                            icon: const Icon(
+                              Icons.sticky_note_2_outlined,
+                              size: 18,
+                            ),
+                            label: Text(
+                              privateShelfOpen ? '打开隐私笔记本' : '打开读书笔记',
+                            ),
+                          ),
+                        ],
+
+                        if (onOpenBackup != null) ...[
+                          const SizedBox(height: AppSpacing.xl),
+                          _sectionTitle('数据安全与备份'),
+                          const SizedBox(height: AppSpacing.xs),
+                          _sectionHint('绑定守护目录自动同步，或导出便携 .zip。'),
+                          const SizedBox(height: AppSpacing.sm),
+                          OutlinedButton.icon(
+                            onPressed: onOpenBackup,
+                            icon: const Icon(
+                              Icons.verified_user_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('数据安全与备份'),
+                          ),
+                        ],
+
+                        const SizedBox(height: AppSpacing.xl),
+                        StorageUsageSection(
+                          colors: colors,
+                          onMeasure: onMeasureStorage,
+                          onClearCaches: onClearCaches,
+                        ),
+
+                        const SizedBox(height: AppSpacing.xl),
+                        _sectionTitle('外部应用'),
+                        const SizedBox(height: AppSpacing.xs),
+                        _sectionHint('重置翻译与搜索记住的默认应用。'),
+                        const SizedBox(height: AppSpacing.sm),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await SystemTextActionService.clearDefaults();
+                            if (!context.mounted) return;
+                            AppToast.success(
+                              context,
+                              '已清除翻译和搜索的默认应用',
+                              colors: colors,
+                            );
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: const Text('重新选择默认应用'),
+                        ),
+
+                        const SizedBox(height: AppSpacing.xl),
+                        _sectionTitle('应用更新'),
+                        const SizedBox(height: AppSpacing.sm),
+                        AppSwitchTile(
+                          colors: colors,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 4,
+                          ),
+                          title: Text(
+                            '自动检查更新',
+                            style: TextStyle(
+                              color: colors.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '默认关闭；发现新版本需手动确认下载',
+                            style: TextStyle(
+                              color: colors.secondary,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                          value: settings.automaticUpdateChecks,
+                          onChanged: (enabled) => onChange(
+                            settings.copyWith(automaticUpdateChecks: enabled),
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        OutlinedButton.icon(
+                          onPressed: onCheckUpdate,
+                          icon: const Icon(
+                            Icons.system_update_alt_rounded,
                             size: 18,
                           ),
-                          label: Text(
-                            !privateShelfConfigured
-                                ? '设置隐私书架'
-                                : privateShelfOpen
-                                ? '锁上隐私书架'
-                                : '进入隐私书架',
-                          ),
+                          label: const Text('检查更新'),
                         ),
-                        if (privateShelfConfigured)
-                          TextButton(
-                            onPressed: onPrivateShelfSettings,
-                            child: const Text('验证方式与密码'),
+
+                        const SizedBox(height: AppSpacing.xl),
+                        Row(
+                          children: [
+                            Expanded(child: _sectionTitle('关于')),
+                            if (applicationVersion.trim().isNotEmpty)
+                              Text(
+                                'v$applicationVersion',
+                                style: TextStyle(
+                                  color: colors.secondary,
+                                  fontSize: 12,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        OutlinedButton.icon(
+                          onPressed: () => showLicensePage(
+                            context: context,
+                            applicationName: 'ReadVibe',
+                            applicationVersion: applicationVersion,
+                            applicationLegalese: '本地离线阅读器',
                           ),
+                          icon: const Icon(Icons.balance_outlined, size: 18),
+                          label: const Text('开源许可'),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: AppSpacing.xl),
-                    FontSettingsSection(
-                      settings: settings,
-                      colors: colors,
-                      onChange: onChange,
-                      onImportFont: onImportFont,
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    Text(
-                      '除了系统字体，还可以选择内置的宋体、楷体或导入的字体。这里选定的字体，会作为全局阅读字体使用。',
-                      style: TextStyle(
-                        color: colors.secondary,
-                        fontSize: 12,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xl),
-                    Text(
-                      '阅读恢复',
-                      style: TextStyle(
-                        color: colors.text,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    AppSwitchTile(
-                      colors: colors,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                      title: Text(
-                        '启动时恢复上次阅读',
-                        style: TextStyle(
-                          color: colors.text,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '重新打开应用时自动回到上次未关闭的书籍界面；隐私书籍需先验证。',
-                        style: TextStyle(
-                          color: colors.secondary,
-                          fontSize: 12,
-                          height: 1.4,
-                        ),
-                      ),
-                      value: settings.autoResumeLastRead,
-                      onChanged: (enabled) => onChange(
-                        settings.copyWith(autoResumeLastRead: enabled),
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xl),
-                    Text(
-                      '外部应用',
-                      style: TextStyle(
-                        color: colors.text,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      '翻译和搜索可以记住所选应用。清除后，下次操作会重新显示受控应用列表。',
-                      style: TextStyle(
-                        color: colors.secondary,
-                        fontSize: 12,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        await SystemTextActionService.clearDefaults();
-                        if (!context.mounted) return;
-                        AppToast.success(
-                          context,
-                          '已清除翻译和搜索的默认应用',
-                          colors: colors,
-                        );
-                      },
-                      icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                      label: const Text('重新选择默认应用'),
-                    ),
-                    const SizedBox(height: AppSpacing.xl),
-                    Text(
-                      '应用更新',
-                      style: TextStyle(
-                        color: colors.text,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    AppSwitchTile(
-                      colors: colors,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                      title: Text(
-                        '自动检查更新',
-                        style: TextStyle(
-                          color: colors.text,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '默认关闭；开启后检查新版，连接失败时自动尝试备用线路。下载需手动确认。',
-                        style: TextStyle(
-                          color: colors.secondary,
-                          fontSize: 12,
-                          height: 1.4,
-                        ),
-                      ),
-                      value: settings.automaticUpdateChecks,
-                      onChanged: (enabled) => onChange(
-                        settings.copyWith(automaticUpdateChecks: enabled),
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    OutlinedButton.icon(
-                      onPressed: onCheckUpdate,
-                      icon: const Icon(
-                        Icons.system_update_alt_rounded,
-                        size: 18,
-                      ),
-                      label: const Text('检查更新'),
-                    ),
-                    if (onOpenNotes != null) ...[
-                      const SizedBox(height: AppSpacing.xl),
-                      Text(
-                        '阅读笔记',
-                        style: TextStyle(
-                          color: colors.text,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        privateShelfOpen
-                            ? '集中浏览隐私书架内所有书籍的高亮划线与想法批注。'
-                            : '集中浏览普通书架内所有书籍的高亮划线、想法与金句卡片。',
-                        style: TextStyle(
-                          color: colors.secondary,
-                          fontSize: 12,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      OutlinedButton.icon(
-                        onPressed: onOpenNotes,
-                        icon: const Icon(Icons.sticky_note_2_outlined, size: 18),
-                        label: Text(privateShelfOpen ? '打开隐私笔记本' : '打开读书笔记'),
-                      ),
-                    ],
-                    if (onOpenBackup != null) ...[
-                      const SizedBox(height: AppSpacing.xl),
-                      Text(
-                        '数据安全与备份',
-                        style: TextStyle(
-                          color: colors.text,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        '设置防卸载守护目录自动增量同步，或导出/恢复便携 .zip 备份包。',
-                        style: TextStyle(
-                          color: colors.secondary,
-                          fontSize: 12,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      OutlinedButton.icon(
-                        onPressed: onOpenBackup,
-                        icon: const Icon(Icons.verified_user_outlined, size: 18),
-                        label: const Text('数据安全与备份'),
-                      ),
-                    ],
-                    const SizedBox(height: AppSpacing.xl),
-                    StorageUsageSection(
-                      colors: colors,
-                      onMeasure: onMeasureStorage,
-                      onClearCaches: onClearCaches,
-                    ),
-                    const SizedBox(height: AppSpacing.xl),
-                    Text(
-                      '关于',
-                      style: TextStyle(
-                        color: colors.text,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    OutlinedButton.icon(
-                      onPressed: () => showLicensePage(
-                        context: context,
-                        applicationName: 'ReadVibe',
-                        applicationVersion: applicationVersion,
-                        applicationLegalese: '本地离线阅读器',
-                      ),
-                      icon: const Icon(Icons.balance_outlined, size: 18),
-                      label: const Text('开源许可'),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
+
+  Widget _sectionTitle(String text) => Text(
+    text,
+    style: TextStyle(
+      color: colors.text,
+      fontSize: 15,
+      fontWeight: FontWeight.w700,
+    ),
+  );
+
+  Widget _sectionHint(String text) => Text(
+    text,
+    style: TextStyle(
+      color: colors.secondary,
+      fontSize: 12,
+      height: 1.4,
+    ),
+  );
+
+  Widget _groupedSurface({
+    required bool isDark,
+    required List<Widget> children,
+  }) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Color.alphaBlend(
+        colors.text.withValues(alpha: isDark ? 0.04 : 0.025),
+        colors.headerBg,
+      ),
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      border: Border.all(color: colors.border.withValues(alpha: 0.8)),
+    ),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Column(mainAxisSize: MainAxisSize.min, children: children),
+    ),
+  );
 }
 
-/// Shows what ReadVibe occupies and offers the one reclaim that is always safe.
-///
-/// Measuring walks the private directories, so the section loads its own data
-/// and reports progress instead of blocking the panel that contains it.
+class _ReadingTimeSummaryCard extends StatelessWidget {
+  const _ReadingTimeSummaryCard({
+    required this.colors,
+    required this.todayMinutes,
+    required this.streakDays,
+    required this.totalMinutes,
+  });
+
+  final ReaderThemeColors colors;
+  final int todayMinutes;
+  final int streakDays;
+  final int totalMinutes;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppOverlayTheme.isDark(colors);
+    final safeToday = todayMinutes < 0 ? 0 : todayMinutes;
+    final safeStreak = streakDays < 0 ? 0 : streakDays;
+    final safeTotal = totalMinutes < 0 ? 0 : totalMinutes;
+    final hasAny = safeToday > 0 || safeStreak > 0 || safeTotal > 0;
+
+    final cardFill = Color.alphaBlend(
+      colors.accent.withValues(alpha: isDark ? 0.10 : 0.055),
+      colors.headerBg,
+    );
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: cardFill,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(
+          color: colors.accent.withValues(alpha: isDark ? 0.24 : 0.18),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.auto_stories_outlined,
+                size: 16,
+                color: colors.accent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '阅读时光',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: colors.text,
+                  ),
+                ),
+              ),
+              if (safeStreak > 0)
+                Text(
+                  '已坚持 $safeStreak 天',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.accent,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (!hasAny)
+            Text(
+              '开始今天的第一页',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: colors.secondary,
+              ),
+            )
+          else
+            Wrap(
+              spacing: AppSpacing.lg,
+              runSpacing: AppSpacing.sm,
+              children: [
+                _metric('今日', _formatReadingDuration(safeToday)),
+                _metric('连续', '$safeStreak 天'),
+                _metric('累计', _formatReadingDuration(safeTotal)),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _metric(String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: colors.secondary,
+            height: 1.2,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: colors.text,
+            height: 1.2,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
+  static String _formatReadingDuration(int minutes) {
+    if (minutes <= 0) return '0 分钟';
+    if (minutes < 60) return '$minutes 分钟';
+    final hours = minutes / 60.0;
+    if (minutes % 60 == 0) return '${minutes ~/ 60} 小时';
+    return '${hours.toStringAsFixed(1)} 小时';
+  }
+}
+
+/// Shows a calm single-line storage summary with an optional expandable detail
+/// breakdown and safe one-tap cache cleanup.
 class StorageUsageSection extends StatefulWidget {
   const StorageUsageSection({
     super.key,
@@ -410,6 +596,7 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
   bool _measuring = true;
   bool _clearing = false;
   bool _failed = false;
+  bool _showDetails = false;
 
   @override
   void initState() {
@@ -468,6 +655,8 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
   Widget build(BuildContext context) {
     final colors = widget.colors;
     final report = _report;
+    final isDark = AppOverlayTheme.isDark(colors);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -480,55 +669,120 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        if (report == null)
-          Text(
-            _failed ? '无法统计占用，请稍后重试' : '正在统计占用…',
-            style: TextStyle(
-              color: _failed ? colors.accent : colors.secondary,
-              fontSize: 12,
-              height: 1.5,
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Color.alphaBlend(
+              colors.text.withValues(alpha: isDark ? 0.04 : 0.025),
+              colors.headerBg,
             ),
-          )
-        else ...[
-          Text(
-            '${report.bookCount} 本书共占用 '
-            '${formatStorageBytes(report.totalBytes)}。'
-            '缓存可以随时清理，重新打开 PDF 会自动重建。',
-            style: TextStyle(
-              color: colors.secondary,
-              fontSize: 12,
-              height: 1.5,
-            ),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: colors.border.withValues(alpha: 0.8)),
           ),
-          const SizedBox(height: AppSpacing.sm),
-          _row('书籍正文', report.bookPayloadBytes),
-          _row('EPUB 图片与字体', report.epubResourceBytes),
-          _row('Word 图片', report.wordResourceBytes),
-          _row('PDF 副本', report.pdfCopyBytes),
-          _row('导入字体', report.fontBytes),
-          _row('可清理缓存', report.cacheBytes, emphasized: true),
-        ],
-        const SizedBox(height: AppSpacing.sm),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            OutlinedButton.icon(
-              onPressed: _clearing || _measuring ? null : _clear,
-              icon: _clearing
-                  ? const SizedBox.square(
-                      dimension: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (report == null)
+                Text(
+                  _failed ? '无法统计占用，请稍后重试' : '正在统计占用…',
+                  style: TextStyle(
+                    color: _failed ? colors.accent : colors.secondary,
+                    fontSize: 12.5,
+                    height: 1.4,
+                  ),
+                )
+              else ...[
+                Text(
+                  '共占用 ${formatStorageBytes(report.totalBytes)}'
+                  ' · 可清理缓存 ${formatStorageBytes(report.cacheBytes)}',
+                  style: TextStyle(
+                    color: colors.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${report.bookCount} 本书，清理缓存不影响阅读进度。',
+                  style: TextStyle(
+                    color: colors.secondary,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _clearing || _measuring ? null : _clear,
+                    icon: _clearing
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cleaning_services_outlined, size: 17),
+                    label: Text(_clearing ? '清理中…' : '清理缓存'),
+                  ),
+                  if (report != null)
+                    TextButton.icon(
+                      onPressed: () =>
+                          setState(() => _showDetails = !_showDetails),
+                      icon: Icon(
+                        _showDetails
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                      ),
+                      label: Text(_showDetails ? '收起明细' : '查看明细'),
                     )
-                  : const Icon(Icons.cleaning_services_outlined, size: 18),
-              label: Text(_clearing ? '清理中…' : '清理缓存'),
-            ),
-            TextButton(
-              onPressed: _measuring || _clearing ? null : _measure,
-              child: Text(_measuring ? '统计中…' : '重新统计'),
-            ),
-          ],
+                  else if (_failed)
+                    TextButton(
+                      onPressed: _measuring || _clearing ? null : _measure,
+                      child: const Text('重新统计'),
+                    ),
+                ],
+              ),
+              if (report != null)
+                AppReveal(
+                  visible: _showDetails,
+                  duration: AppMotion.control,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Divider(
+                          height: 1,
+                          color: colors.border.withValues(alpha: 0.7),
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        _row('书籍正文', report.bookPayloadBytes),
+                        _row('EPUB 图片与字体', report.epubResourceBytes),
+                        _row('Word 图片', report.wordResourceBytes),
+                        _row('PDF 副本', report.pdfCopyBytes),
+                        _row('导入字体', report.fontBytes),
+                        _row('可清理缓存', report.cacheBytes, emphasized: true),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed:
+                                _measuring || _clearing ? null : _measure,
+                            child: Text(_measuring ? '统计中…' : '重新统计'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ],
     );
@@ -541,18 +795,21 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
         Expanded(
           child: Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: emphasized ? widget.colors.text : widget.colors.secondary,
-              fontSize: 13,
+              fontSize: 12.5,
               fontWeight: emphasized ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
         ),
+        const SizedBox(width: AppSpacing.sm),
         Text(
           formatStorageBytes(bytes),
           style: TextStyle(
             color: emphasized ? widget.colors.accent : widget.colors.secondary,
-            fontSize: 13,
+            fontSize: 12.5,
             fontWeight: emphasized ? FontWeight.w600 : FontWeight.w400,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),

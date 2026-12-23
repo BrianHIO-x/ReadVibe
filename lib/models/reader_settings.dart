@@ -14,6 +14,53 @@ enum ReaderReadingMode { chapter, simulation, continuous }
 
 enum SimulationPageTurnEffect { simulation, smooth }
 
+enum OneHandedTapMode { standard, nextEverywhere, leftHanded }
+
+enum ReadingComfortPreset { balanced, longRead, compact, largePrint }
+
+extension OneHandedTapModeInfo on OneHandedTapMode {
+  String get label => switch (this) {
+    OneHandedTapMode.standard => '标准翻页',
+    OneHandedTapMode.nextEverywhere => '单手顺手',
+    OneHandedTapMode.leftHanded => '左手优化',
+  };
+
+  String get shortLabel => switch (this) {
+    OneHandedTapMode.standard => '标准',
+    OneHandedTapMode.nextEverywhere => '单手顺手',
+    OneHandedTapMode.leftHanded => '左手优化',
+  };
+
+  String get description => switch (this) {
+    OneHandedTapMode.standard => '左上一页，右下一页',
+    OneHandedTapMode.nextEverywhere => '左右轻点均可向后翻页',
+    OneHandedTapMode.leftHanded => '左下向后翻页，左上向前',
+  };
+}
+
+extension ReadingComfortPresetInfo on ReadingComfortPreset {
+  String get label => switch (this) {
+    ReadingComfortPreset.balanced => '默认舒适',
+    ReadingComfortPreset.longRead => '长篇护眼',
+    ReadingComfortPreset.compact => '高效速读',
+    ReadingComfortPreset.largePrint => '大字省眼',
+  };
+
+  String get summary => switch (this) {
+    ReadingComfortPreset.balanced => '20pt · 1.8× · 中边距',
+    ReadingComfortPreset.longRead => '21pt · 1.95× · 宽边距',
+    ReadingComfortPreset.compact => '18pt · 1.6× · 窄边距',
+    ReadingComfortPreset.largePrint => '24pt · 2.0× · 偏粗',
+  };
+
+  IconData get icon => switch (this) {
+    ReadingComfortPreset.balanced => Icons.menu_book_rounded,
+    ReadingComfortPreset.longRead => Icons.spa_outlined,
+    ReadingComfortPreset.compact => Icons.bolt_rounded,
+    ReadingComfortPreset.largePrint => Icons.format_size_rounded,
+  };
+}
+
 extension ReaderThemeModeInfo on ReaderThemeMode {
   String get label => switch (this) {
     ReaderThemeMode.system => '系统',
@@ -81,10 +128,11 @@ extension SimulationPageTurnEffectInfo on SimulationPageTurnEffect {
 }
 
 class ReaderSettings {
-  static const schemaVersion = 7;
+  static const schemaVersion = 8;
   static const systemFontFamily = 'system';
   static const builtinSerifFamily = 'SourceHanSerifSC';
   static const builtinKaitiFamily = 'ARPLKaitiMGB';
+  static const eyeRestReminderOptions = <int>[0, 30, 45, 60];
 
   final double fontSize;
   final double lineHeight;
@@ -100,6 +148,18 @@ class ReaderSettings {
   final SimulationPageTurnEffect simulationPageTurnEffect;
   final bool automaticUpdateChecks;
   final bool autoResumeLastRead;
+  final bool volumeKeyPageTurn;
+  final OneHandedTapMode oneHandedTapMode;
+  final bool showReadingStatusBar;
+  final bool leftEdgeBrightnessGesture;
+  final double extraDimLevel;
+  final double warmEyeShield;
+  final int eyeRestReminderMinutes;
+  final double autoScrollSpeed;
+  final double ttsRate;
+  final double ttsPitch;
+  final String? ttsVoiceName;
+  final bool showContinueReadingCard;
 
   const ReaderSettings({
     this.fontSize = 20.0,
@@ -116,6 +176,18 @@ class ReaderSettings {
     this.simulationPageTurnEffect = SimulationPageTurnEffect.simulation,
     this.automaticUpdateChecks = false,
     this.autoResumeLastRead = true,
+    this.volumeKeyPageTurn = true,
+    this.oneHandedTapMode = OneHandedTapMode.standard,
+    this.showReadingStatusBar = true,
+    this.leftEdgeBrightnessGesture = true,
+    this.extraDimLevel = 0.0,
+    this.warmEyeShield = 0.0,
+    this.eyeRestReminderMinutes = 0,
+    this.autoScrollSpeed = 1.0,
+    this.ttsRate = 1.0,
+    this.ttsPitch = 1.0,
+    this.ttsVoiceName,
+    this.showContinueReadingCard = true,
   });
 
   bool get usesSystemFont => fontFamily == systemFontFamily;
@@ -136,6 +208,80 @@ class ReaderSettings {
     if (usesSystemFont) return null;
     if (usesBuiltinSerif) return builtinSerifFamily;
     return fontFamily;
+  }
+
+  /// Applies a curated human-comfort reading typography preset while keeping
+  /// unrelated preferences (theme, ergonomics, TTS, imported font files) intact.
+  ReaderSettings applyPreset(ReadingComfortPreset preset) {
+    return switch (preset) {
+      ReadingComfortPreset.balanced => copyWith(
+        fontSize: 20.0,
+        lineHeight: 1.8,
+        pageMargin: ReaderPageMargin.medium,
+        fontWeight: ReaderFontWeight.regular,
+        paragraphSpacing: ReaderParagraphSpacing.none,
+      ),
+      ReadingComfortPreset.longRead => copyWith(
+        fontSize: 21.0,
+        lineHeight: 1.95,
+        pageMargin: ReaderPageMargin.wide,
+        fontWeight: ReaderFontWeight.regular,
+        paragraphSpacing: ReaderParagraphSpacing.blankLine,
+        fontFamily: usesBuiltinKaiti
+            ? builtinKaitiFamily
+            : builtinSerifFamily,
+      ),
+      ReadingComfortPreset.compact => copyWith(
+        fontSize: 18.0,
+        lineHeight: 1.6,
+        pageMargin: ReaderPageMargin.compact,
+        fontWeight: ReaderFontWeight.regular,
+        paragraphSpacing: ReaderParagraphSpacing.none,
+      ),
+      ReadingComfortPreset.largePrint => copyWith(
+        fontSize: 24.0,
+        lineHeight: 2.0,
+        pageMargin: ReaderPageMargin.medium,
+        fontWeight: ReaderFontWeight.bold,
+        paragraphSpacing: ReaderParagraphSpacing.blankLine,
+      ),
+    };
+  }
+
+  /// Returns the matching [ReadingComfortPreset] if current typography matches
+  /// one of the curated comfort presets, or `null` for custom settings.
+  ReadingComfortPreset? get matchingPreset {
+    bool near(double a, double b) => (a - b).abs() < 0.01;
+    if (near(fontSize, 20.0) &&
+        near(lineHeight, 1.8) &&
+        pageMargin == ReaderPageMargin.medium &&
+        fontWeight == ReaderFontWeight.regular &&
+        paragraphSpacing == ReaderParagraphSpacing.none) {
+      return ReadingComfortPreset.balanced;
+    }
+    if (near(fontSize, 21.0) &&
+        near(lineHeight, 1.95) &&
+        pageMargin == ReaderPageMargin.wide &&
+        fontWeight == ReaderFontWeight.regular &&
+        paragraphSpacing == ReaderParagraphSpacing.blankLine &&
+        usesBundledFont) {
+      return ReadingComfortPreset.longRead;
+    }
+    if (near(fontSize, 18.0) &&
+        near(lineHeight, 1.6) &&
+        pageMargin == ReaderPageMargin.compact &&
+        fontWeight == ReaderFontWeight.regular &&
+        paragraphSpacing == ReaderParagraphSpacing.none) {
+      return ReadingComfortPreset.compact;
+    }
+    if (near(fontSize, 24.0) &&
+        near(lineHeight, 2.0) &&
+        pageMargin == ReaderPageMargin.medium &&
+        fontWeight == ReaderFontWeight.bold &&
+        paragraphSpacing == ReaderParagraphSpacing.blankLine) {
+      return ReadingComfortPreset.largePrint;
+    }
+    return null;
   }
 
   /// The bundled Song and Kaiti faces are both static regular fonts. Android
@@ -190,11 +336,28 @@ class ReaderSettings {
     SimulationPageTurnEffect? simulationPageTurnEffect,
     bool? automaticUpdateChecks,
     bool? autoResumeLastRead,
+    bool? volumeKeyPageTurn,
+    OneHandedTapMode? oneHandedTapMode,
+    bool? showReadingStatusBar,
+    bool? leftEdgeBrightnessGesture,
+    double? extraDimLevel,
+    double? warmEyeShield,
+    int? eyeRestReminderMinutes,
+    double? autoScrollSpeed,
+    double? ttsRate,
+    double? ttsPitch,
+    String? ttsVoiceName,
+    bool? showContinueReadingCard,
     bool clearImportedFont = false,
+    bool clearTtsVoiceName = false,
   }) {
     return ReaderSettings(
-      fontSize: fontSize ?? this.fontSize,
-      lineHeight: lineHeight ?? this.lineHeight,
+      fontSize: fontSize != null
+          ? fontSize.clamp(12.0, 32.0).toDouble()
+          : this.fontSize,
+      lineHeight: lineHeight != null
+          ? lineHeight.clamp(1.2, 3.0).toDouble()
+          : this.lineHeight,
       theme: theme ?? this.theme,
       fontWeight: fontWeight ?? this.fontWeight,
       fontFamily: fontFamily ?? this.fontFamily,
@@ -215,6 +378,30 @@ class ReaderSettings {
       automaticUpdateChecks:
           automaticUpdateChecks ?? this.automaticUpdateChecks,
       autoResumeLastRead: autoResumeLastRead ?? this.autoResumeLastRead,
+      volumeKeyPageTurn: volumeKeyPageTurn ?? this.volumeKeyPageTurn,
+      oneHandedTapMode: oneHandedTapMode ?? this.oneHandedTapMode,
+      showReadingStatusBar: showReadingStatusBar ?? this.showReadingStatusBar,
+      leftEdgeBrightnessGesture:
+          leftEdgeBrightnessGesture ?? this.leftEdgeBrightnessGesture,
+      extraDimLevel: (extraDimLevel ?? this.extraDimLevel)
+          .clamp(0.0, 0.60)
+          .toDouble(),
+      warmEyeShield: (warmEyeShield ?? this.warmEyeShield)
+          .clamp(0.0, 0.40)
+          .toDouble(),
+      eyeRestReminderMinutes: eyeRestReminderMinutes != null
+          ? _normalizeEyeRestMinutes(eyeRestReminderMinutes)
+          : this.eyeRestReminderMinutes,
+      autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed)
+          .clamp(0.5, 3.0)
+          .toDouble(),
+      ttsRate: (ttsRate ?? this.ttsRate).clamp(0.6, 2.5).toDouble(),
+      ttsPitch: (ttsPitch ?? this.ttsPitch).clamp(0.7, 1.4).toDouble(),
+      ttsVoiceName: clearTtsVoiceName
+          ? null
+          : _nonEmptyString(ttsVoiceName ?? this.ttsVoiceName),
+      showContinueReadingCard:
+          showContinueReadingCard ?? this.showContinueReadingCard,
     );
   }
 
@@ -234,6 +421,18 @@ class ReaderSettings {
     'simulationPageTurnEffect': simulationPageTurnEffect.name,
     'automaticUpdateChecks': automaticUpdateChecks,
     'autoResumeLastRead': autoResumeLastRead,
+    'volumeKeyPageTurn': volumeKeyPageTurn,
+    'oneHandedTapMode': oneHandedTapMode.name,
+    'showReadingStatusBar': showReadingStatusBar,
+    'leftEdgeBrightnessGesture': leftEdgeBrightnessGesture,
+    'extraDimLevel': extraDimLevel,
+    'warmEyeShield': warmEyeShield,
+    'eyeRestReminderMinutes': eyeRestReminderMinutes,
+    'autoScrollSpeed': autoScrollSpeed,
+    'ttsRate': ttsRate,
+    'ttsPitch': ttsPitch,
+    'ttsVoiceName': ttsVoiceName,
+    'showContinueReadingCard': showContinueReadingCard,
   };
 
   factory ReaderSettings.fromJson(Map<String, dynamic> json) {
@@ -295,16 +494,127 @@ class ReaderSettings {
       ),
       automaticUpdateChecks: json['automaticUpdateChecks'] == true,
       autoResumeLastRead: json['autoResumeLastRead'] != false,
+      volumeKeyPageTurn: json['volumeKeyPageTurn'] != false,
+      oneHandedTapMode: OneHandedTapMode.values.firstWhere(
+        (mode) => mode.name == json['oneHandedTapMode'],
+        orElse: () => OneHandedTapMode.standard,
+      ),
+      showReadingStatusBar: json['showReadingStatusBar'] != false,
+      leftEdgeBrightnessGesture: json['leftEdgeBrightnessGesture'] != false,
+      extraDimLevel: _finiteDouble(
+        json['extraDimLevel'],
+        fallback: 0.0,
+        min: 0.0,
+        max: 0.60,
+      ),
+      warmEyeShield: _finiteDouble(
+        json['warmEyeShield'],
+        fallback: 0.0,
+        min: 0.0,
+        max: 0.40,
+      ),
+      eyeRestReminderMinutes: _normalizeEyeRestMinutes(
+        json['eyeRestReminderMinutes'],
+      ),
+      autoScrollSpeed: _finiteDouble(
+        json['autoScrollSpeed'],
+        fallback: 1.0,
+        min: 0.5,
+        max: 3.0,
+      ),
+      ttsRate: _finiteDouble(
+        json['ttsRate'],
+        fallback: 1.0,
+        min: 0.6,
+        max: 2.5,
+      ),
+      ttsPitch: _finiteDouble(
+        json['ttsPitch'],
+        fallback: 1.0,
+        min: 0.7,
+        max: 1.4,
+      ),
+      ttsVoiceName: _nonEmptyString(json['ttsVoiceName']),
+      showContinueReadingCard: json['showContinueReadingCard'] != false,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ReaderSettings &&
+        other.fontSize == fontSize &&
+        other.lineHeight == lineHeight &&
+        other.theme == theme &&
+        other.fontWeight == fontWeight &&
+        other.fontFamily == fontFamily &&
+        other.importedFontFamily == importedFontFamily &&
+        other.importedFontName == importedFontName &&
+        other.importedFontPath == importedFontPath &&
+        other.pageMargin == pageMargin &&
+        other.paragraphSpacing == paragraphSpacing &&
+        other.readingMode == readingMode &&
+        other.simulationPageTurnEffect == simulationPageTurnEffect &&
+        other.automaticUpdateChecks == automaticUpdateChecks &&
+        other.autoResumeLastRead == autoResumeLastRead &&
+        other.volumeKeyPageTurn == volumeKeyPageTurn &&
+        other.oneHandedTapMode == oneHandedTapMode &&
+        other.showReadingStatusBar == showReadingStatusBar &&
+        other.leftEdgeBrightnessGesture == leftEdgeBrightnessGesture &&
+        other.extraDimLevel == extraDimLevel &&
+        other.warmEyeShield == warmEyeShield &&
+        other.eyeRestReminderMinutes == eyeRestReminderMinutes &&
+        other.autoScrollSpeed == autoScrollSpeed &&
+        other.ttsRate == ttsRate &&
+        other.ttsPitch == ttsPitch &&
+        other.ttsVoiceName == ttsVoiceName &&
+        other.showContinueReadingCard == showContinueReadingCard;
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+    fontSize,
+    lineHeight,
+    theme,
+    fontWeight,
+    fontFamily,
+    importedFontFamily,
+    importedFontName,
+    importedFontPath,
+    pageMargin,
+    paragraphSpacing,
+    readingMode,
+    simulationPageTurnEffect,
+    automaticUpdateChecks,
+    autoResumeLastRead,
+    volumeKeyPageTurn,
+    oneHandedTapMode,
+    showReadingStatusBar,
+    leftEdgeBrightnessGesture,
+    extraDimLevel,
+    warmEyeShield,
+    eyeRestReminderMinutes,
+    autoScrollSpeed,
+    ttsRate,
+    ttsPitch,
+    ttsVoiceName,
+    showContinueReadingCard,
+  ]);
 }
 
 double _normalizeFontSize(Object? value) {
-  const supported = <double>[16, 18, 20, 22, 24];
   final parsed = _finiteDouble(value, fallback: 20, min: 12, max: 32);
+  return (parsed * 2).round() / 2.0;
+}
+
+int _normalizeEyeRestMinutes(Object? value) {
+  if (value is! num || !value.isFinite) return 0;
+  final rounded = value.round();
+  if (rounded <= 0) return 0;
+  const supported = <int>[30, 45, 60];
   return supported.reduce(
     (best, candidate) =>
-        (candidate - parsed).abs() < (best - parsed).abs() ? candidate : best,
+        (candidate - rounded).abs() < (best - rounded).abs() ? candidate : best,
   );
 }
 
