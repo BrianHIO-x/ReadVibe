@@ -1722,6 +1722,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
           }
         }
         return bounds;
+      } on PlatformException catch (error) {
+        if (error.code == 'PDF_CANCELLED') rethrow;
+        return PdfContentBounds.full;
       } on Object {
         return PdfContentBounds.full;
       } finally {
@@ -1942,7 +1945,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
         }
         return path;
       } on Object catch (error) {
-        if (mounted && generation == _cacheGeneration) {
+        final cancelled =
+            error is PlatformException && error.code == 'PDF_CANCELLED';
+        if (!cancelled && mounted && generation == _cacheGeneration) {
           _pageErrors[key] = error;
           setState(() {});
           WidgetsBinding.instance.scheduleFrame();

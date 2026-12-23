@@ -360,6 +360,82 @@ void main() {
     );
 
     testWidgets(
+      'cancelled Auto-Crop prefetch never caches an uncropped image or records a page error',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2340);
+        tester.view.devicePixelRatio = 3.0;
+        addTearDown(tester.view.reset);
+
+        final fixture = _createTempPdfBook(id: 'cancel_crop_book', pageCount: 5);
+        addTearDown(() => _safeDeleteDir(fixture.dir));
+
+        await const PdfComfortPrefs().saveAutoCrop(fixture.book.id, true);
+
+        final gateway = _ComfortPdfGateway(
+          fixture.pngFile.path,
+          pageCount: 5,
+          boundsByPage: const {
+            1: PdfContentBounds(left: 0.14, top: 0.10, right: 0.86, bottom: 0.90),
+            2: PdfContentBounds(left: 0.16, top: 0.12, right: 0.84, bottom: 0.88),
+          },
+          cancelPrefetchBoundsPages: const <int>{2},
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.theme,
+            home: PdfReaderScreen(
+              book: fixture.book,
+              initialPage: 1,
+              repository: StorageService(),
+              renderer: gateway,
+            ),
+          ),
+        );
+
+        // Wait for page 1 cropped render + cancelled neighbor prefetch of page 2.
+        await _waitForCondition(
+          tester,
+          () =>
+              gateway.regionCalls.any((c) => c.pageIndex == 1) &&
+              gateway.cancelledPrefetchBoundsPages.contains(2),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Page 2 prefetch was cancelled: must NOT have fallen back to renderPage
+        // or cached an uncropped image under the :crop key.
+        expect(gateway.renderedPages, isNot(contains(2)));
+        expect(gateway.regionCalls.where((c) => c.pageIndex == 2), isEmpty);
+
+        // Swipe to page 2 (interactive prefetch=false): must NOT show error UI
+        // and must detect bounds + render cropped cleanly via renderPageRegion.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('pdf_paged_view')),
+          const Offset(-300, 0),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await _waitForCondition(
+          tester,
+          () => gateway.regionCalls.any((c) => c.pageIndex == 2),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(find.textContaining('无法渲染'), findsNothing);
+        final page2Crop = gateway.regionCalls.firstWhere((c) => c.pageIndex == 2);
+        expect(page2Crop.cropLeft, closeTo(0.16, 0.001));
+        expect(page2Crop.cropWidth, closeTo(0.68, 0.001));
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 2));
+        MotionService.resetForTesting();
+      },
+    );
+
+    testWidgets(
       'Continuous Vertical Scroll preserves exact page across mode switches, tracks active page on drag, and prefetches neighbors',
       (tester) async {
         tester.view.physicalSize = const Size(1080, 2340);
@@ -582,14 +658,17 @@ class _ComfortPdfGateway
     this.pngPath, {
     required this.pageCount,
     this.boundsByPage = const <int, PdfContentBounds>{},
+    this.cancelPrefetchBoundsPages = const <int>{},
   });
 
   final String pngPath;
   String? regionPngPath;
   final int pageCount;
   final Map<int, PdfContentBounds> boundsByPage;
+  final Set<int> cancelPrefetchBoundsPages;
   final List<int> renderedPages = <int>[];
   final List<int> boundsDetectedPages = <int>[];
+  final List<int> cancelledPrefetchBoundsPages = <int>[];
   final List<_RegionCall> regionCalls = <_RegionCall>[];
 
   @override
@@ -598,6 +677,10 @@ class _ComfortPdfGateway
     required int pageIndex,
     bool prefetch = false,
   }) async {
+    if (prefetch && cancelPrefetchBoundsPages.contains(pageIndex)) {
+      cancelledPrefetchBoundsPages.add(pageIndex);
+      throw PlatformException(code: 'PDF_CANCELLED', message: '渲染已取消');
+    }
     boundsDetectedPages.add(pageIndex);
     return boundsByPage[pageIndex] ?? PdfContentBounds.full;
   }
