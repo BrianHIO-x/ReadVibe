@@ -47,6 +47,11 @@ internal class PdfDocumentEngine(context: Context) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheKeyRecord>?): Boolean =
             size > 32
     }
+    private val boundsCacheLock = Any()
+    private val contentBoundsCache = object : LinkedHashMap<String, ContentBounds>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ContentBounds>?): Boolean =
+            size > 512
+    }
     private val searchGeneration = AtomicLong(0L)
     private val renderGeneration = AtomicLong(0L)
     private val pageCacheWrites = AtomicInteger(0)
@@ -65,6 +70,24 @@ internal class PdfDocumentEngine(context: Context) {
         val lastModified: Long,
         val key: String,
     )
+
+    private data class ContentBounds(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    ) {
+        fun toMap(): Map<String, Double> = mapOf(
+            "left" to left.toDouble(),
+            "top" to top.toDouble(),
+            "right" to right.toDouble(),
+            "bottom" to bottom.toDouble(),
+        )
+
+        companion object {
+            val FULL = ContentBounds(0f, 0f, 1f, 1f)
+        }
+    }
 
     init {
         PDFBoxResourceLoader.init(context.applicationContext)
@@ -100,6 +123,7 @@ internal class PdfDocumentEngine(context: Context) {
                 cropWidth = cropWidth,
                 cropHeight = cropHeight,
             )
+            PdfOperation.DETECT_CONTENT_BOUNDS -> detectPdfPageContentBounds(filePath, pageIndex)
             PdfOperation.CLEAR_CACHE -> {
                 clearPdfCache(filePath)
                 closePdfTextSession(filePath)
@@ -341,20 +365,34 @@ internal class PdfDocumentEngine(context: Context) {
         val cw = cropWidth.coerceIn(0.01f, 1f - cl)
         val ch = cropHeight.coerceIn(0.01f, 1f - ct)
 
-        val regionDir = File(cacheDir, "readvibe_pdf_pages/_zoom")
-        if (!regionDir.exists()) regionDir.mkdirs()
+        val maxW = widthPx.coerceIn(320, 2400)
+        val maxH = heightPx.coerceIn(320, 4096)
+
+        val cacheRoot = File(cacheDir, "readvibe_pdf_pages")
+        if (!cacheRoot.exists()) cacheRoot.mkdirs()
+        val cacheDirectory = File(cacheRoot, session.cacheKey)
+        if (!cacheDirectory.exists()) cacheDirectory.mkdirs()
+
+        val qL = (cl * 1000f).toInt()
+        val qT = (ct * 1000f).toInt()
+        val qW = (cw * 1000f).toInt()
+        val qH = (ch * 1000f).toInt()
+        val baseName = "reg_${pageIndex}_${maxW}_${maxH}_${qL}_${qT}_${qW}_${qH}"
+        val target = File(cacheDirectory, "$baseName.png")
+        if (target.isFile && target.length() > 0) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return target.absolutePath
+        }
+
         val seq = regionSeq.incrementAndGet()
-        val target = File(regionDir, "region_${pageIndex}_$seq.png")
-        val temporary = File(regionDir, "region_${pageIndex}_$seq.tmp")
+        val temporary = File(cacheDirectory, "${baseName}_$seq.tmp")
 
         renderer.openPage(pageIndex).use { page ->
             val srcW = (page.width * cw).coerceAtLeast(1f)
             val srcH = (page.height * ch).coerceAtLeast(1f)
-            val maxW = widthPx.coerceIn(320, 2400)
-            val maxH = heightPx.coerceIn(320, 2400)
             var scale = minOf(maxW.toFloat() / srcW, maxH.toFloat() / srcH)
             val projectedPixels = (srcW * scale).toDouble() * (srcH * scale).toDouble()
-            val maxRegionPixels = 6_000_000.0
+            val maxRegionPixels = 8_000_000.0
             if (projectedPixels > maxRegionPixels) {
                 scale *= sqrt(maxRegionPixels / projectedPixels).toFloat()
             }
@@ -382,16 +420,222 @@ internal class PdfDocumentEngine(context: Context) {
                 if (temporary.exists()) temporary.delete()
             }
         }
-        // Keep only the 4 most recent zoom region files so disk overhead stays tiny.
-        runCatching {
-            val oldRegions = regionDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
-                ?.sortedByDescending { it.lastModified() }
-                .orEmpty()
-            for (i in 4 until oldRegions.size) {
-                oldRegions[i].delete()
+        // Keep up to 32 recent cropped/zoom region files per document so
+        // continuous scroll and auto-crop pages stay cached without disk bloat.
+        if (pageCacheWrites.incrementAndGet() % 8 == 0) {
+            runCatching {
+                val oldRegions = cacheDirectory.listFiles { f ->
+                    f.isFile && f.name.startsWith("reg_") && f.name.endsWith(".png")
+                }?.sortedByDescending { it.lastModified() }.orEmpty()
+                for (i in 32 until oldRegions.size) {
+                    if (oldRegions[i].absolutePath != target.absolutePath) {
+                        oldRegions[i].delete()
+                    }
+                }
             }
+            prunePdfPageCache(cacheRoot, target)
         }
         return target.absolutePath
+    }
+
+    /**
+     * Scans a fast low-resolution thumbnail (~360px wide) to locate the page's
+     * ink bounding box for Auto-Crop White Margins. Ignores isolated 1-2px
+     * speckles, adapts conservatively to lightly tinted scanned paper while
+     * preserving dark slides/covers, adds a 2.5% breathing margin, and caches
+     * results in a bounded in-memory LRU keyed by `(cacheKey, pageIndex)`.
+     */
+    private fun detectPdfPageContentBounds(
+        filePath: String,
+        pageIndex: Int,
+    ): Map<String, Double> {
+        val source = File(filePath)
+        require(source.isFile && source.length() > 0) { "PDF 文件为空或无法读取" }
+        val session = getPdfSession(source)
+        val renderer = session.renderer
+        require(pageIndex in 0 until renderer.pageCount) { "PDF 页码超出范围" }
+
+        val memoKey = "${session.cacheKey}:$pageIndex"
+        synchronized(boundsCacheLock) {
+            contentBoundsCache[memoKey]?.let { return it.toMap() }
+        }
+
+        val bounds = renderer.openPage(pageIndex).use { page ->
+            val (bmpW, bmpH) = computeRenderSize(
+                pageWidth = page.width,
+                pageHeight = page.height,
+                requestedWidth = 360,
+                maxHeight = 720,
+                maxPixels = 260_000L,
+            )
+            if (bmpW < 12 || bmpH < 12) return@use ContentBounds.FULL
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(bmpW * bmpH)
+            try {
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap.getPixels(pixels, 0, bmpW, 0, 0, bmpW, bmpH)
+            } finally {
+                bitmap.recycle()
+            }
+            computeContentBoundsFromPixels(pixels, bmpW, bmpH)
+        }
+
+        synchronized(boundsCacheLock) {
+            contentBoundsCache[memoKey] = bounds
+        }
+        return bounds.toMap()
+    }
+
+    private fun computeContentBoundsFromPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+    ): ContentBounds {
+        // Ignore a 2px outer frame (~0.55% on 360px) so thin scanner-lid edge
+        // seams on scanned pages do not defeat margin detection; full-bleed
+        // content still reaches pixel 2 and expands back to 0.0 via breathing pad.
+        val inset = if (width >= 48 && height >= 48) 2 else 0
+        val xStart = inset
+        val xEnd = width - inset
+        val yStart = inset
+        val yEnd = height - inset
+        if (xEnd - xStart < 8 || yEnd - yStart < 8) return ContentBounds.FULL
+
+        // Sample the outer border band to estimate paper background luminance.
+        val borderHist = IntArray(256)
+        var borderSamples = 0
+        val band = minOf(3, (xEnd - xStart) / 4, (yEnd - yStart) / 4).coerceAtLeast(1)
+        fun samplePixel(x: Int, y: Int) {
+            val p = pixels[y * width + x]
+            val luma = (77 * ((p ushr 16) and 0xff) +
+                150 * ((p ushr 8) and 0xff) +
+                29 * (p and 0xff)) shr 8
+            borderHist[luma]++
+            borderSamples++
+        }
+        for (dy in 0 until band) {
+            val topY = yStart + dy
+            val bottomY = yEnd - 1 - dy
+            for (x in xStart until xEnd) {
+                samplePixel(x, topY)
+                if (bottomY > topY) samplePixel(x, bottomY)
+            }
+        }
+        for (dx in 0 until band) {
+            val leftX = xStart + dx
+            val rightX = xEnd - 1 - dx
+            for (y in (yStart + band) until (yEnd - band)) {
+                samplePixel(leftX, y)
+                if (rightX > leftX) samplePixel(rightX, y)
+            }
+        }
+
+        var bgLuma = 255
+        if (borderSamples > 0) {
+            val half = borderSamples / 2
+            var acc = 0
+            for (v in 0..255) {
+                acc += borderHist[v]
+                if (acc >= half) {
+                    bgLuma = v
+                    break
+                }
+            }
+        }
+        var nearBg = 0
+        val lo = (bgLuma - 14).coerceAtLeast(0)
+        val hi = (bgLuma + 14).coerceAtMost(255)
+        for (v in lo..hi) nearBg += borderHist[v]
+        val uniformBorder = borderSamples > 0 && nearBg.toFloat() / borderSamples.toFloat() >= 0.72f
+
+        // Default < 244 threshold for clean digital PDFs; adapt gently for
+        // lightly tinted scanned paper (luma 205..247) while keeping dark
+        // slides and full-bleed covers untouched.
+        val inkThreshold = when {
+            bgLuma >= 248 -> 244
+            bgLuma in 205..247 && uniformBorder -> (bgLuma - 18).coerceIn(175, 244)
+            else -> 244
+        }
+
+        val rowInk = IntArray(height)
+        val colInk = IntArray(width)
+        for (y in yStart until yEnd) {
+            val rowOffset = y * width
+            var rCount = 0
+            for (x in xStart until xEnd) {
+                val p = pixels[rowOffset + x]
+                val luma = (77 * ((p ushr 16) and 0xff) +
+                    150 * ((p ushr 8) and 0xff) +
+                    29 * (p and 0xff)) shr 8
+                if (luma < inkThreshold) {
+                    rCount++
+                    colInk[x]++
+                }
+            }
+            rowInk[y] = rCount
+        }
+
+        // Ignore isolated 1-2px noise speckles while preserving real glyphs and thin rules.
+        fun hasRealInk(counts: IntArray, idx: Int, start: Int, endExclusive: Int): Boolean {
+            val c = counts[idx]
+            if (c >= 3) return true
+            if (c < 2) return false
+            val prev = if (idx > start) counts[idx - 1] else 0
+            val next = if (idx + 1 < endExclusive) counts[idx + 1] else 0
+            return c + prev + next >= 6
+        }
+
+        var minY = yEnd
+        var maxY = yStart - 1
+        for (y in yStart until yEnd) {
+            if (hasRealInk(rowInk, y, yStart, yEnd)) {
+                if (y < minY) minY = y
+                maxY = y
+            }
+        }
+        var minX = xEnd
+        var maxX = xStart - 1
+        for (x in xStart until xEnd) {
+            if (hasRealInk(colInk, x, xStart, xEnd)) {
+                if (x < minX) minX = x
+                maxX = x
+            }
+        }
+        if (minX > maxX || minY > maxY) return ContentBounds.FULL
+
+        val pad = 0.025f
+        var left = (minX.toFloat() / width.toFloat() - pad).coerceIn(0f, 1f)
+        var top = (minY.toFloat() / height.toFloat() - pad).coerceIn(0f, 1f)
+        var right = ((maxX + 1).toFloat() / width.toFloat() + pad).coerceIn(0f, 1f)
+        var bottom = ((maxY + 1).toFloat() / height.toFloat() + pad).coerceIn(0f, 1f)
+
+        val minSpan = 0.35f
+        if (right - left < minSpan) {
+            val center = ((left + right) * 0.5f).coerceIn(minSpan * 0.5f, 1f - minSpan * 0.5f)
+            left = (center - minSpan * 0.5f).coerceIn(0f, 1f - minSpan)
+            right = (left + minSpan).coerceIn(minSpan, 1f)
+        }
+        if (bottom - top < minSpan) {
+            val center = ((top + bottom) * 0.5f).coerceIn(minSpan * 0.5f, 1f - minSpan * 0.5f)
+            top = (center - minSpan * 0.5f).coerceIn(0f, 1f - minSpan)
+            bottom = (top + minSpan).coerceIn(minSpan, 1f)
+        }
+
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite() ||
+            right <= left || bottom <= top
+        ) {
+            return ContentBounds.FULL
+        }
+
+        val tinyMargin = 0.03f
+        if (left < tinyMargin && (1f - right) < tinyMargin &&
+            top < tinyMargin && (1f - bottom) < tinyMargin
+        ) {
+            return ContentBounds.FULL
+        }
+
+        return ContentBounds(left = left, top = top, right = right, bottom = bottom)
     }
 
     private data class NormalizedPdfText(
@@ -858,6 +1102,12 @@ internal class PdfDocumentEngine(context: Context) {
             if (cacheDirectory.isDirectory) cacheDirectory.deleteRecursively()
             val ocrDirectory = File(cacheDir, "readvibe_pdf_ocr/$key")
             if (ocrDirectory.isDirectory) ocrDirectory.deleteRecursively()
+        }
+        synchronized(boundsCacheLock) {
+            for (key in keys) {
+                val prefix = "$key:"
+                contentBoundsCache.keys.removeAll { it.startsWith(prefix) }
+            }
         }
     }
 

@@ -103,9 +103,10 @@ internal class PdfChannelHandler(context: Context, messenger: BinaryMessenger) {
                     val priority = when {
                         operation == PdfOperation.CLOSE_DOCUMENT ||
                             operation == PdfOperation.CLEAR_CACHE -> 0
-                        operation == PdfOperation.RENDER_REGION -> 1
                         operation == PdfOperation.PAGE_COUNT -> 1
                         isPrefetch -> 3
+                        operation == PdfOperation.RENDER_REGION ||
+                            operation == PdfOperation.DETECT_CONTENT_BOUNDS -> 1
                         else -> 2
                     }
                     val task = PrioritizedTask(

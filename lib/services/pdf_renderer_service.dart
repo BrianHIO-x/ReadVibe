@@ -31,6 +31,97 @@ class PdfTextAnnotation {
   });
 }
 
+/// Normalized `[0.0..1.0]` ink bounding box of a PDF page with breathing
+/// padding applied, used by Auto-Crop White Margins.
+class PdfContentBounds {
+  const PdfContentBounds({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+  });
+
+  static const full = PdfContentBounds(
+    left: 0.0,
+    top: 0.0,
+    right: 1.0,
+    bottom: 1.0,
+  );
+
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  double get width => (right - left).clamp(0.0, 1.0);
+  double get height => (bottom - top).clamp(0.0, 1.0);
+
+  /// True when the bounds trim at least 3% from any side while keeping a safe
+  /// minimum content span (`>= 0.35`).
+  bool get hasMeaningfulCrop =>
+      width >= 0.35 &&
+      height >= 0.35 &&
+      (left >= 0.03 ||
+          (1.0 - right) >= 0.03 ||
+          top >= 0.03 ||
+          (1.0 - bottom) >= 0.03);
+
+  Rect toRect() => Rect.fromLTRB(left, top, right, bottom);
+
+  factory PdfContentBounds.fromMap(Map<Object?, Object?>? raw) {
+    if (raw == null) return full;
+    double readCoord(String key, double fallback) {
+      final value = raw[key];
+      if (value is num) {
+        final parsed = value.toDouble();
+        if (parsed.isFinite) return parsed.clamp(0.0, 1.0).toDouble();
+      }
+      return fallback;
+    }
+
+    final left = readCoord('left', 0.0);
+    final top = readCoord('top', 0.0);
+    final right = readCoord('right', 1.0);
+    final bottom = readCoord('bottom', 1.0);
+    if (right - left < 0.35 || bottom - top < 0.35) {
+      return full;
+    }
+    return PdfContentBounds(
+      left: left,
+      top: top,
+      right: right,
+      bottom: bottom,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PdfContentBounds &&
+          (other.left - left).abs() < 0.0005 &&
+          (other.top - top).abs() < 0.0005 &&
+          (other.right - right).abs() < 0.0005 &&
+          (other.bottom - bottom).abs() < 0.0005;
+
+  @override
+  int get hashCode => Object.hash(
+    (left * 1000).round(),
+    (top * 1000).round(),
+    (right * 1000).round(),
+    (bottom * 1000).round(),
+  );
+}
+
+/// Optional capability interface for gateways supporting native Auto-Crop
+/// margin detection without breaking existing [PdfRendererGateway] fakes.
+abstract interface class PdfContentBoundsGateway {
+  Future<PdfContentBounds> detectPageContentBounds({
+    required String filePath,
+    required int pageIndex,
+    bool prefetch = false,
+  });
+}
+
 abstract interface class PdfRendererGateway {
   Future<int> getPageCount(String filePath);
 
@@ -94,7 +185,8 @@ abstract interface class PdfRendererGateway {
 }
 
 /// Injectable adapter around the Android MethodChannel implementation.
-class PlatformPdfRendererGateway implements PdfRendererGateway {
+class PlatformPdfRendererGateway
+    implements PdfRendererGateway, PdfContentBoundsGateway {
   const PlatformPdfRendererGateway();
 
   @override
@@ -204,6 +296,17 @@ class PlatformPdfRendererGateway implements PdfRendererGateway {
   @override
   Future<List<PdfTextAnnotation>> getTextAnnotations(String filePath) =>
       PdfRendererService.getTextAnnotations(filePath);
+
+  @override
+  Future<PdfContentBounds> detectPageContentBounds({
+    required String filePath,
+    required int pageIndex,
+    bool prefetch = false,
+  }) => PdfRendererService.detectPageContentBounds(
+    filePath: filePath,
+    pageIndex: pageIndex,
+    prefetch: prefetch,
+  );
 }
 
 class PdfRendererService {
@@ -325,6 +428,7 @@ class PdfRendererService {
     required double cropTop,
     required double cropWidth,
     required double cropHeight,
+    bool prefetch = false,
   }) async {
     final path = await _channel.invokeMethod<String>('renderPageRegion', {
       'filePath': filePath,
@@ -335,8 +439,32 @@ class PdfRendererService {
       'cropTop': cropTop,
       'cropWidth': cropWidth,
       'cropHeight': cropHeight,
+      if (prefetch) 'prefetch': true,
     });
     return path == null || path.isEmpty ? null : path;
+  }
+
+  static Future<PdfContentBounds> detectPageContentBounds({
+    required String filePath,
+    required int pageIndex,
+    bool prefetch = false,
+  }) async {
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'detectPageContentBounds',
+        {
+          'filePath': filePath,
+          'pageIndex': pageIndex,
+          if (prefetch) 'prefetch': true,
+        },
+      );
+      return PdfContentBounds.fromMap(raw);
+    } on MissingPluginException {
+      return PdfContentBounds.full;
+    } on PlatformException catch (error) {
+      if (error.code == 'PDF_CANCELLED') rethrow;
+      return PdfContentBounds.full;
+    }
   }
 
   static Future<void> clearFileCache(String filePath) async {
