@@ -1,6 +1,7 @@
 import '../../models/book.dart';
 import '../../models/reader_settings.dart';
 import '../../models/reading_paragraph.dart';
+import '../../services/text_polish_service.dart';
 import 'reader_pagination_support.dart';
 
 /// Reader-session caches. Content changes invalidate them as one unit;
@@ -25,6 +26,17 @@ class ReaderLayoutCache {
   var _characters = 0;
   SimulationLayoutSignature? _lineSignature;
   double? _lineExtent;
+  TextPolishConfig _polishConfig = const TextPolishConfig();
+
+  TextPolishConfig get polishConfig => _polishConfig;
+
+  /// Updates the active local non-destructive reading polish config and
+  /// invalidates cached paragraphs and layout extents whenever it changes.
+  void setTextPolishConfig(TextPolishConfig next) {
+    if (_polishConfig == next) return;
+    _polishConfig = next;
+    clear();
+  }
 
   List<String> paragraphs(Chapter chapter) {
     final key = chapter.index;
@@ -33,9 +45,24 @@ class ReaderLayoutCache {
       _paragraphs[key] = cached;
       return cached;
     }
-    final values = List<String>.unmodifiable(
-      readingParagraphs(chapter).map((paragraph) => paragraph.displayText),
-    );
+    final List<String> values;
+    if (!chapter.hasRichEpubContent && _polishConfig.isActive) {
+      final rawBodies = <String>[
+        for (final paragraph in readingParagraphs(chapter)) paragraph.body,
+      ];
+      final polishedBodies = TextPolishService.applyToParagraphs(
+        rawBodies,
+        _polishConfig,
+      );
+      values = List<String>.unmodifiable(<String>[
+        for (final body in polishedBodies)
+          if (body.trim().isNotEmpty) '　　${body.trimLeft()}',
+      ]);
+    } else {
+      values = List<String>.unmodifiable(
+        readingParagraphs(chapter).map((paragraph) => paragraph.displayText),
+      );
+    }
     final characters = _length(values);
     // Retain one oversized current chapter to avoid repeatedly splitting it
     // during scrolling. Adjacent chapters share the normal bounded budget.

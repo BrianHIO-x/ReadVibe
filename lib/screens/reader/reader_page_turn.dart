@@ -330,6 +330,12 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
   void _beginReaderModal() {
     if (_readerModalOpen) return;
     _readerModalOpen = true;
+    _clearBrightnessGesture(hideHud: true);
+    _syncVolumeKeyCapture();
+    if (_autoScrollController.isActive && !_autoScrollController.isPaused) {
+      _autoScrollPausedForModal = true;
+      _autoScrollController.pause();
+    }
     _showStatusBar();
     _simulationViewportLock =
         _settings.readingMode == ReaderReadingMode.simulation &&
@@ -356,6 +362,13 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _readerModalOpen = false;
     _simulationViewportLock = null;
     if (!mounted) return;
+    _syncVolumeKeyCapture();
+    if (_autoScrollPausedForModal) {
+      _autoScrollPausedForModal = false;
+      if (_autoScrollController.isActive) {
+        _autoScrollController.resume();
+      }
+    }
     _setReaderState(() {});
     if (!_showOverlay) _hideStatusBarForReader();
     _scheduleSimulationSnapshotWarmup();
@@ -475,6 +488,13 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
       );
       _scheduleSimulationSnapshotWarmup();
     }
+    _syncVolumeKeyCapture();
+    _sessionTracker?.updateEyeRestInterval(pending.eyeRestReminderMinutes);
+    _autoScrollController.setMode(
+      AutoScrollMode.fromReadingMode(pending.readingMode),
+    );
+    _autoScrollController.setSpeed(pending.autoScrollSpeed);
+    _refreshStatusFooterMetrics();
   }
 
   void _openChapter(int index, {bool keepOverlay = false}) {
@@ -548,6 +568,7 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     int index, {
     required bool startAtTop,
     bool keepOverlay = false,
+    double? targetProgressOverride,
   }) {
     if (_settings.readingMode == ReaderReadingMode.continuous) {
       _switchContinuousChapter(
@@ -579,6 +600,7 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
           const ScrollSnapshot(offset: 0, progress: 0),
         );
         _enqueueProgressSave(progress);
+        _refreshStatusFooterMetrics();
         _scheduleSimulationSnapshotWarmup();
       }
       _finishReadingModeReload();
@@ -602,15 +624,17 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     // the settling animation. Inherit its exact pixel offset when committing
     // the turn so the page seen during the gesture is the same page that
     // remains after the animation.
-    final previewSnapshot = startAtTop
+    final previewSnapshot = startAtTop || targetProgressOverride != null
         ? null
         : (_simulationPreviewSnapshot(index) ?? _adjacentScrollSnapshot(index));
-    final targetOffset = startAtTop
+    final targetOffset = startAtTop || targetProgressOverride != null
         ? 0.0
         : previewSnapshot?.offset ?? progress.chapterOffsets[index] ?? 0.0;
     final hasSavedTargetProgress =
-        !startAtTop && progress.chapterProgress.containsKey(index);
+        targetProgressOverride != null ||
+        (!startAtTop && progress.chapterProgress.containsKey(index));
     final targetProgress =
+        targetProgressOverride ??
         previewSnapshot?.progress ??
         (hasSavedTargetProgress ? progress.chapterProgress[index]! : 0.0);
     progress = progress.recordPosition(
@@ -670,6 +694,8 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _prefetchChapters([index - 1, index + 1]);
     _scheduleAdjacentWarmup();
     _enqueueProgressSave(progress);
+    _refreshStatusFooterMetrics();
+    _sessionTracker?.recordUserActivity();
     _requestScrollRestore(
       offset: targetOffset,
       progress: previewSnapshot == null && hasSavedTargetProgress
@@ -680,7 +706,176 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _scheduleSimulationSnapshotWarmup();
   }
 
+  void _clearBrightnessGesture({required bool hideHud}) {
+    final wasDragging = _brightnessDragging;
+    _brightnessPointer = null;
+    _brightnessStartPos = null;
+    _brightnessGestureLocked = false;
+    if (wasDragging || (hideHud && _brightnessHudVisible)) {
+      _setReaderState(() {
+        _brightnessDragging = false;
+        if (hideHud) _brightnessHudVisible = false;
+      });
+    }
+  }
+
+  _ReaderTapAction _resolveTapAction(
+    Offset localPosition,
+    double width,
+    double height,
+  ) {
+    if (width <= 0 || height <= 0) return _ReaderTapAction.toggleOverlay;
+    final xRatio = (localPosition.dx / width).clamp(0.0, 1.0);
+    final yRatio = (localPosition.dy / height).clamp(0.0, 1.0);
+    return switch (_settings.oneHandedTapMode) {
+      OneHandedTapMode.standard =>
+        xRatio < 0.30
+            ? _ReaderTapAction.previousPage
+            : xRatio > 0.70
+            ? _ReaderTapAction.nextPage
+            : _ReaderTapAction.toggleOverlay,
+      OneHandedTapMode.nextEverywhere =>
+        (xRatio < 0.35 && yRatio < 0.30)
+            ? _ReaderTapAction.previousPage
+            : (xRatio >= 0.35 && xRatio <= 0.65 && yRatio < 0.60)
+            ? _ReaderTapAction.toggleOverlay
+            : _ReaderTapAction.nextPage,
+      OneHandedTapMode.leftHanded =>
+        (xRatio < 0.35 && yRatio < 0.45)
+            ? _ReaderTapAction.previousPage
+            : (xRatio < 0.35 || xRatio > 0.68)
+            ? _ReaderTapAction.nextPage
+            : _ReaderTapAction.toggleOverlay,
+    };
+  }
+
+  bool _turnPageProgrammatically({required bool forward, bool animated = true}) {
+    if (!mounted ||
+        !_settingsLoaded ||
+        _closingReader ||
+        _readerModalOpen ||
+        _book.chapters.isEmpty) {
+      return false;
+    }
+    if (_showOverlay) {
+      _setReaderState(() {
+        _showOverlay = false;
+        _scrubChapterIndex = null;
+      });
+      _hideStatusBarForReader();
+    }
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    switch (_settings.readingMode) {
+      case ReaderReadingMode.simulation:
+        if (_pageTurnController.isAnimating) {
+          _beginHorizontalPageTurn();
+          _resetPageDrag(rebuild: false);
+        }
+        final target = _simulationTargetForDirection(goingNext: forward);
+        if (target == null) return false;
+        if (animated && !reduced && _readerViewportWidth > 0) {
+          _beginHorizontalPageTurn();
+          _replaceSimulationPageTarget(target, hideOverlay: true);
+          _animatePageDragTo(
+            forward ? -_readerViewportWidth : _readerViewportWidth,
+            commit: true,
+          );
+          return true;
+        }
+        if (target.chapterIndex != _chapterIndex) {
+          _switchChapter(
+            target.chapterIndex,
+            startAtTop: forward,
+            targetProgressOverride: forward ? null : 1.0,
+          );
+        } else {
+          _finishSimulationPageTurn(target);
+        }
+        return true;
+      case ReaderReadingMode.chapter:
+        if (!_scrollController.hasClients ||
+            !_scrollController.position.hasContentDimensions) {
+          return false;
+        }
+        final pos = _scrollController.position;
+        final step = math.max(1.0, pos.viewportDimension * 0.85);
+        if (forward) {
+          if (pos.pixels < pos.maxScrollExtent - 2.0) {
+            final dest = math.min(pos.maxScrollExtent, pos.pixels + step);
+            if (animated && !reduced) {
+              unawaited(
+                _scrollController.animateTo(
+                  dest,
+                  duration: const Duration(milliseconds: 220),
+                  curve: AppMotion.controlCurve,
+                ),
+              );
+            } else {
+              _scrollController.jumpTo(dest);
+            }
+            return true;
+          }
+          if (_chapterIndex < _book.chapters.length - 1) {
+            _switchChapter(_chapterIndex + 1, startAtTop: true);
+            return true;
+          }
+          return false;
+        }
+        if (pos.pixels > pos.minScrollExtent + 2.0) {
+          final dest = math.max(pos.minScrollExtent, pos.pixels - step);
+          if (animated && !reduced) {
+            unawaited(
+              _scrollController.animateTo(
+                dest,
+                duration: const Duration(milliseconds: 220),
+                curve: AppMotion.controlCurve,
+              ),
+            );
+          } else {
+            _scrollController.jumpTo(dest);
+          }
+          return true;
+        }
+        if (_chapterIndex > 0) {
+          _switchChapter(
+            _chapterIndex - 1,
+            startAtTop: false,
+            targetProgressOverride: 1.0,
+          );
+          return true;
+        }
+        return false;
+      case ReaderReadingMode.continuous:
+        if (!_scrollController.hasClients ||
+            !_scrollController.position.hasContentDimensions) {
+          return false;
+        }
+        final pos = _scrollController.position;
+        final step = math.max(1.0, pos.viewportDimension * 0.85);
+        final dest = (pos.pixels + (forward ? step : -step))
+            .clamp(pos.minScrollExtent, pos.maxScrollExtent)
+            .toDouble();
+        if ((dest - pos.pixels).abs() < 1.0) return false;
+        if (animated && !reduced) {
+          unawaited(
+            _scrollController.animateTo(
+              dest,
+              duration: const Duration(milliseconds: 220),
+              curve: AppMotion.controlCurve,
+            ),
+          );
+        } else {
+          _scrollController.jumpTo(dest);
+        }
+        return true;
+    }
+  }
+
   void _handleReadingPointerDown(PointerDownEvent event) {
+    _sessionTracker?.recordUserActivity();
+    if (_autoScrollController.isActive) {
+      _autoScrollController.pauseForTouch();
+    }
     if (_readingTapPointer != null) return;
     MotionService.hold(_touchMotion);
     _readingTapPointer = event.pointer;
@@ -688,6 +883,16 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _readingTapStartedAt = event.timeStamp;
     _readingTapMoved = false;
     _readingTapStartedWithSelection = _selectionController.active.value;
+    if (_settings.leftEdgeBrightnessGesture &&
+        !_readerModalOpen &&
+        !_showOverlay &&
+        !_selectionController.active.value &&
+        event.localPosition.dx <= 40.0) {
+      _brightnessPointer = event.pointer;
+      _brightnessStartPos = event.localPosition;
+      _brightnessGestureLocked = false;
+      _brightnessStartValue = _readerBrightness ?? _systemBaselineBrightness;
+    }
     if (_settings.readingMode == ReaderReadingMode.simulation) {
       _simulationTurnPointer = event.pointer;
       _simulationTurnOrigin = event.localPosition;
@@ -707,11 +912,48 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     double height,
   ) {
     if (_selectionController.active.value) {
+      if (event.pointer == _brightnessPointer) {
+        _clearBrightnessGesture(hideHud: true);
+      }
       if (event.pointer == _readingTapPointer) _readingTapMoved = true;
       if (event.pointer == _simulationTurnPointer) {
         _clearSimulationTurnPointer();
       }
       return;
+    }
+    if (event.pointer == _brightnessPointer && _brightnessStartPos != null) {
+      final delta = event.localPosition - _brightnessStartPos!;
+      if (!_brightnessGestureLocked) {
+        if (delta.dy.abs() >= 10.0 && delta.dy.abs() > delta.dx.abs() * 1.35) {
+          _brightnessGestureLocked = true;
+          _readingTapMoved = true;
+          _clearSimulationTurnPointer();
+          _setReaderState(() {
+            _brightnessDragging = true;
+            _brightnessHudVisible = true;
+          });
+        } else if (delta.dx.abs() >= 10.0 && delta.dx.abs() >= delta.dy.abs()) {
+          _clearBrightnessGesture(hideHud: false);
+        }
+      }
+      if (_brightnessGestureLocked) {
+        final span = math.max(180.0, height * 0.55);
+        final next = (_brightnessStartValue - delta.dy / span)
+            .clamp(
+              ReaderErgonomicsService.minBrightness,
+              ReaderErgonomicsService.maxBrightness,
+            )
+            .toDouble();
+        _readerBrightness = next;
+        _brightnessHudValue = next;
+        _brightnessHudVisible = true;
+        _ignorePlatformFuture(
+          ReaderErgonomicsService.setBrightness(next),
+          'adjust reader brightness',
+        );
+        _setReaderState(() {});
+        return;
+      }
     }
     if (event.pointer == _simulationTurnPointer) {
       _simulationTurnVelocityTracker?.addPosition(
@@ -772,7 +1014,25 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     }
   }
 
-  void _handleReadingPointerUp(PointerUpEvent event, double width) {
+  void _handleReadingPointerUp(
+    PointerUpEvent event,
+    double width,
+    double height,
+  ) {
+    if (_autoScrollController.isActive) {
+      _autoScrollController.resumeAfterTouch();
+    }
+    if (event.pointer == _brightnessPointer) {
+      final wasLocked = _brightnessGestureLocked;
+      _clearBrightnessGesture(hideHud: false);
+      if (wasLocked) {
+        if (event.pointer == _readingTapPointer) {
+          MotionService.release(_touchMotion);
+          _clearReadingTap();
+        }
+        return;
+      }
+    }
     if (event.pointer != _readingTapPointer) return;
     MotionService.release(_touchMotion);
     final simulationTurnWasActive =
@@ -825,11 +1085,25 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
           return;
         }
       }
-      _toggleOverlay();
+      final action = _resolveTapAction(event.localPosition, width, height);
+      switch (action) {
+        case _ReaderTapAction.toggleOverlay:
+          _toggleOverlay();
+        case _ReaderTapAction.nextPage:
+          _turnPageProgrammatically(forward: true);
+        case _ReaderTapAction.previousPage:
+          _turnPageProgrammatically(forward: false);
+      }
     }
   }
 
   void _handleReadingPointerCancel(PointerCancelEvent event) {
+    if (_autoScrollController.isActive) {
+      _autoScrollController.resumeAfterTouch();
+    }
+    if (event.pointer == _brightnessPointer) {
+      _clearBrightnessGesture(hideHud: false);
+    }
     if (event.pointer == _readingTapPointer) {
       MotionService.release(_touchMotion);
     }
@@ -1388,6 +1662,8 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     _discardPageTurnSnapshot();
     _discardReversePageTurnSnapshot();
     _enqueueProgressSave(progress);
+    _refreshStatusFooterMetrics();
+    _sessionTracker?.recordUserActivity();
     if (previousPreview != null || previousPaperBack != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         previousPreview?.dispose();

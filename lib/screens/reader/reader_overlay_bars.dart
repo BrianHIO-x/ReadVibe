@@ -431,6 +431,10 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                                         () => _scrubChapterIndex = null,
                                       );
                                       if (target != _chapterIndex) {
+                                        _recordJumpBeforeNavigation(
+                                          reasonLabel: '进度条',
+                                          targetChapterIndex: target,
+                                        );
                                         _openChapter(
                                           target,
                                           keepOverlay: true,

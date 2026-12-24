@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-enum ReaderThemeMode { system, light, warm, dark, black }
+enum ReaderThemeMode { system, light, warm, sage, dark, midnight, black }
 
 enum ReaderPageMargin { compact, medium, wide }
 
@@ -66,7 +66,9 @@ extension ReaderThemeModeInfo on ReaderThemeMode {
     ReaderThemeMode.system => '系统',
     ReaderThemeMode.light => '浅色',
     ReaderThemeMode.warm => '暖色',
+    ReaderThemeMode.sage => '豆沙绿',
     ReaderThemeMode.dark => '深色',
+    ReaderThemeMode.midnight => '墨蓝',
     ReaderThemeMode.black => '纯黑',
   };
 }

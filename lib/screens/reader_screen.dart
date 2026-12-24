@@ -30,8 +30,11 @@ import '../repositories/reader_repositories.dart';
 import '../services/font_service.dart';
 import '../services/book_search_service.dart';
 import '../services/motion_service.dart';
+import '../services/reader_ergonomics_service.dart';
+import '../services/reading_stats_service.dart';
 import '../services/storage_service.dart';
 import '../services/storage/chapter_disk_store.dart' show LazyChapter;
+import '../services/text_polish_service.dart';
 import '../widgets/app_dialog.dart';
 import '../widgets/app_micro_interactions.dart';
 import '../widgets/app_scrub_slider.dart';
@@ -40,13 +43,20 @@ import '../widgets/app_sheet.dart';
 import '../widgets/chapter_list.dart';
 import '../widgets/chapter_editor_sheet.dart';
 import '../widgets/book_search_sheet.dart';
+import '../widgets/reader_auto_scroll_bar.dart';
+import '../widgets/reader_brightness_overlay.dart';
+import '../widgets/reader_jump_back_pill.dart';
 import '../widgets/reader_note_composer_sheet.dart';
 import '../widgets/reader_note_quick_sheet.dart';
 import '../widgets/reader_notes_hub_sheet.dart';
 import '../widgets/reader_quote_card_sheet.dart';
 import '../widgets/reader_settings_sheet.dart';
+import '../widgets/reader_status_footer.dart';
 import '../widgets/pressable_scale.dart';
+import '../widgets/text_polish_sheet.dart';
 import '../controllers/chapter_editing_controller.dart';
+import '../controllers/reader_auto_scroll_controller.dart';
+import '../controllers/reader_jump_history_controller.dart';
 import '../controllers/reader_progress_controller.dart';
 import '../controllers/reader_search_controller.dart';
 import '../controllers/reader_selection_controller.dart';
@@ -69,6 +79,36 @@ const double _simulationPageExtentTolerance = 0.01;
 
 // Hairline drawn where the reader bars meet the page.
 const double _readerChromeBorder = 0.5;
+
+enum _ReaderTapAction { previousPage, nextPage, toggleOverlay }
+
+@immutable
+class _ReaderFooterMetrics {
+  const _ReaderFooterMetrics({
+    this.chapterTitle,
+    this.progressFraction,
+    this.currentPage,
+    this.totalPages,
+  });
+
+  final String? chapterTitle;
+  final double? progressFraction;
+  final int? currentPage;
+  final int? totalPages;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _ReaderFooterMetrics &&
+          other.chapterTitle == chapterTitle &&
+          other.progressFraction == progressFraction &&
+          other.currentPage == currentPage &&
+          other.totalPages == totalPages;
+
+  @override
+  int get hashCode =>
+      Object.hash(chapterTitle, progressFraction, currentPage, totalPages);
+}
 
 /// Reader screen — displays book content with settings overlay
 class ReaderScreen extends StatefulWidget {
@@ -247,6 +287,26 @@ class _ReaderScreenState extends State<ReaderScreen>
     progress: 0,
   );
   final ReaderLayoutCache _layoutCache = ReaderLayoutCache();
+  StreamSubscription<VolumeKeyDirection>? _volumeKeySub;
+  late final ReaderAutoScrollController _autoScrollController;
+  final ReaderJumpHistoryController _jumpHistoryController =
+      ReaderJumpHistoryController();
+  final TextPolishService _textPolishService = const TextPolishService();
+  TextPolishConfig _textPolishConfig = const TextPolishConfig();
+  ReadingSessionTracker? _sessionTracker;
+  final ValueNotifier<_ReaderFooterMetrics> _statusFooterNotifier =
+      ValueNotifier<_ReaderFooterMetrics>(const _ReaderFooterMetrics());
+  double? _readerBrightness;
+  double _systemBaselineBrightness = 0.5;
+  double _brightnessHudValue = 0.5;
+  bool _brightnessHudVisible = false;
+  bool _brightnessDragging = false;
+  int? _brightnessPointer;
+  Offset? _brightnessStartPos;
+  double _brightnessStartValue = 0.5;
+  bool _brightnessGestureLocked = false;
+  bool _autoScrollPausedForModal = false;
+  bool _autoScrollPausedForBackground = false;
   double _readerViewportWidth = 0;
   double _readerViewportHeight = 0;
   double _readerDevicePixelRatio = 2.0;
@@ -431,6 +491,16 @@ class _ReaderScreenState extends State<ReaderScreen>
             if (lift != null) _pageCurlLiftNotifier.value = lift.value;
             _setPageDragOffset(animation.value);
           });
+    _autoScrollController = ReaderAutoScrollController(
+      vsync: this,
+      mode: AutoScrollMode.fromReadingMode(_settings.readingMode),
+      initialSpeed: _settings.autoScrollSpeed,
+      onScrollDelta: _handleAutoScrollDelta,
+      onTurnNextPage: _handleAutoScrollNextPage,
+    )..addListener(_handleAutoScrollStateChanged);
+    _volumeKeySub = ReaderErgonomicsService.volumeKeyStream.listen(
+      _handleVolumeKey,
+    );
     _loadInitialState();
     if (_wordCountController.needsRefresh(_book)) {
       unawaited(_wordCountController.ensure(_book));
@@ -644,6 +714,15 @@ class _ReaderScreenState extends State<ReaderScreen>
   Future<void> _closeReader() async {
     if (_closingReader) return;
     setState(() => _closingReader = true);
+    _autoScrollController.stop();
+    _ignorePlatformFuture(
+      ReaderErgonomicsService.setVolumeKeyCapture(false),
+      'disable volume key capture on close',
+    );
+    _ignorePlatformFuture(
+      ReaderErgonomicsService.setBrightness(null),
+      'reset reader brightness on close',
+    );
     _hideStatusBarTimer?.cancel();
     _saveTimer?.cancel();
     _showLibrarySystemBars();
@@ -709,6 +788,15 @@ class _ReaderScreenState extends State<ReaderScreen>
       _bookmarks = await _storage.getBookmarks(_book.id);
     } on Object catch (error, stackTrace) {
       debugPrint('Failed to load reader notes and bookmarks: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+    try {
+      _textPolishConfig = await _textPolishService.loadConfig(
+        bookId: _book.id,
+      );
+      _layoutCache.setTextPolishConfig(_textPolishConfig);
+    } on Object catch (error, stackTrace) {
+      debugPrint('Failed to load text polish config: $error');
       debugPrintStack(stackTrace: stackTrace);
     }
 
@@ -806,6 +894,20 @@ class _ReaderScreenState extends State<ReaderScreen>
     _scrollController.dispose();
     _scrollController = _createScrollController(safeRestoredOffset);
     _settingsLoaded = true;
+    _autoScrollController.setMode(
+      AutoScrollMode.fromReadingMode(loadedSettings.readingMode),
+    );
+    _autoScrollController.setSpeed(loadedSettings.autoScrollSpeed);
+    if (_book.chapters.isNotEmpty && _readerLoadError == null) {
+      _sessionTracker = ReadingSessionTracker(
+        bookId: _book.id,
+        eyeRestIntervalMinutes: loadedSettings.eyeRestReminderMinutes,
+        onEyeRestReminder: _handleEyeRestReminder,
+      )..start();
+    }
+    _syncVolumeKeyCapture();
+    unawaited(_loadInitialBrightnessBaseline());
+    _refreshStatusFooterMetrics();
 
     setState(() {});
     if (loadedSettings.readingMode == ReaderReadingMode.continuous) {
@@ -900,6 +1002,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       );
       _scrollController.jumpTo(offset);
       _clearPendingScrollRestore(serial);
+      _refreshStatusFooterMetrics();
       if (_showOverlay) _scheduleChromeAlignment();
       if (_currentProgress != null) {
         _currentProgress = _currentProgress!.recordPosition(
@@ -1063,6 +1166,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (_showOverlay) _scheduleChromeAlignment();
       final snapshot = _continuousSnapshotForChapter(_chapterIndex);
       _recordCurrentChapterPosition(snapshot);
+      _refreshStatusFooterMetrics();
       _prefetchChapters([
         for (var i = _continuousWindowStart; i <= _continuousWindowEnd; i++) i,
       ]);
@@ -1298,6 +1402,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     final snapshot = _continuousSnapshotForChapter(_chapterIndex);
     final updated = _recordCurrentChapterPosition(snapshot);
+    _refreshStatusFooterMetrics();
     _saveTimer?.cancel();
     _saveTimer = Timer(
       const Duration(milliseconds: 500),
@@ -1332,6 +1437,22 @@ class _ReaderScreenState extends State<ReaderScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_volumeKeySub?.cancel());
+    _volumeKeySub = null;
+    _ignorePlatformFuture(
+      ReaderErgonomicsService.setVolumeKeyCapture(false),
+      'disable volume key capture',
+    );
+    _ignorePlatformFuture(
+      ReaderErgonomicsService.setBrightness(null),
+      'reset reader brightness',
+    );
+    unawaited(_sessionTracker?.dispose());
+    _sessionTracker = null;
+    _autoScrollController.removeListener(_handleAutoScrollStateChanged);
+    _autoScrollController.dispose();
+    _jumpHistoryController.dispose();
+    _statusFooterNotifier.dispose();
     _ignorePlatformFuture(
       ReaderWindowController.setKeepScreenOn(this, false),
       'disable keep screen on',
@@ -1385,17 +1506,31 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
     _ignorePlatformFuture(
-      ReaderWindowController.setKeepScreenOn(
-        this,
-        state == AppLifecycleState.resumed,
-      ),
+      ReaderWindowController.setKeepScreenOn(this, resumed),
       'update reader keep screen on',
     );
-    if (state == AppLifecycleState.inactive ||
+    if (resumed) {
+      _syncVolumeKeyCapture();
+      if (_autoScrollPausedForBackground) {
+        _autoScrollPausedForBackground = false;
+        if (_autoScrollController.isActive) {
+          _autoScrollController.resume();
+        }
+      }
+    } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      _ignorePlatformFuture(
+        ReaderErgonomicsService.setVolumeKeyCapture(false),
+        'pause volume key capture',
+      );
+      if (_autoScrollController.isActive && !_autoScrollController.isPaused) {
+        _autoScrollPausedForBackground = true;
+        _autoScrollController.pause();
+      }
       unawaited(_saveProgress());
     }
   }
@@ -1422,6 +1557,8 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     final snapshot = _currentScrollSnapshot();
     _recordCurrentChapterPosition(snapshot);
+    _refreshStatusFooterMetrics();
+    _sessionTracker?.recordUserActivity();
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 500), _saveProgress);
   }
@@ -2187,6 +2324,143 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   void _setReaderState(VoidCallback fn) => setState(fn);
 
+  Future<void> _loadInitialBrightnessBaseline() async {
+    final value = await ReaderErgonomicsService.getBrightness();
+    if (!mounted) return;
+    if (value >= 0.0 && value <= 1.0) {
+      _systemBaselineBrightness = value;
+      if (_readerBrightness == null) {
+        _brightnessHudValue = value;
+      }
+    }
+  }
+
+  void _syncVolumeKeyCapture() {
+    final enabled =
+        mounted &&
+        _settingsLoaded &&
+        !_closingReader &&
+        !_readerModalOpen &&
+        _settings.volumeKeyPageTurn &&
+        _book.chapters.isNotEmpty &&
+        _readerLoadError == null;
+    _ignorePlatformFuture(
+      ReaderErgonomicsService.setVolumeKeyCapture(enabled),
+      'set volume key capture',
+    );
+  }
+
+  void _handleVolumeKey(VolumeKeyDirection direction) {
+    if (!mounted ||
+        !_settingsLoaded ||
+        _closingReader ||
+        _readerModalOpen ||
+        !_settings.volumeKeyPageTurn ||
+        _book.chapters.isEmpty ||
+        _readerLoadError != null) {
+      return;
+    }
+    _sessionTracker?.recordUserActivity();
+    _turnPageProgrammatically(forward: direction == VolumeKeyDirection.down);
+  }
+
+  void _handleEyeRestReminder(int continuousMinutes) {
+    if (!mounted || _closingReader) return;
+    _showReaderMessage(
+      '已连续阅读 $continuousMinutes 分钟，眺望远方放松双眸片刻吧',
+      tone: AppToastTone.info,
+      icon: Icons.visibility_outlined,
+    );
+  }
+
+  void _handleAutoScrollStateChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _handleAutoScrollDelta(double dy) {
+    if (!mounted || !_settingsLoaded || _readerModalOpen || _closingReader) {
+      return;
+    }
+    if (!_scrollController.hasClients ||
+        !_scrollController.position.hasContentDimensions) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 0.5) {
+      if (_settings.readingMode == ReaderReadingMode.chapter &&
+          _chapterIndex < _book.chapters.length - 1) {
+        _switchChapter(_chapterIndex + 1, startAtTop: true);
+        return;
+      }
+      _autoScrollController.stop();
+      _showReaderMessage('已到达全书末尾');
+      return;
+    }
+    final target = (position.pixels + dy)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    _scrollController.jumpTo(target);
+    _sessionTracker?.recordUserActivity();
+  }
+
+  void _handleAutoScrollNextPage() {
+    if (!mounted || !_settingsLoaded || _readerModalOpen || _closingReader) {
+      return;
+    }
+    _sessionTracker?.recordUserActivity();
+    final turned = _turnPageProgrammatically(forward: true);
+    if (!turned) {
+      _autoScrollController.stop();
+      _showReaderMessage('已到达全书末尾');
+    }
+  }
+
+  void _persistAutoScrollSpeed(double speed) {
+    final next = _settings.copyWith(autoScrollSpeed: speed);
+    if (next == _settings) return;
+    _settings = next;
+    widget.onSettingsChanged?.call(next);
+    _persistSettings(next);
+  }
+
+  void _refreshStatusFooterMetrics() {
+    if (_book.chapters.isEmpty) return;
+    final chapterCount = _book.chapters.length;
+    final safeChapter = _chapterIndex.clamp(0, chapterCount - 1);
+    final chapterProgress = _lastScrollSnapshot.progress.clamp(0.0, 1.0);
+    final rawBookFraction = ((safeChapter + chapterProgress) / chapterCount)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final quantizedFraction = (rawBookFraction * 100).round() / 100.0;
+    int? currentPage;
+    int? totalPages;
+    if (_settings.readingMode == ReaderReadingMode.simulation &&
+        _scrollController.hasClients &&
+        _scrollController.position.hasContentDimensions) {
+      final pos = _scrollController.position;
+      final pageExtent = math.max(1.0, pos.viewportDimension);
+      totalPages =
+          ((pos.maxScrollExtent + _simulationPageExtentTolerance) / pageExtent)
+              .floor() +
+          1;
+      currentPage =
+          ((pos.pixels + _simulationPageExtentTolerance) / pageExtent)
+              .round()
+              .clamp(0, totalPages - 1) +
+          1;
+    }
+    final title = _epubLayout.formatChapterTitle(
+      _book.chapters[safeChapter].title,
+    );
+    _statusFooterNotifier.value = _ReaderFooterMetrics(
+      chapterTitle: title,
+      progressFraction: quantizedFraction,
+      currentPage: currentPage,
+      totalPages: totalPages,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_settingsLoaded) {
@@ -2286,15 +2560,18 @@ class _ReaderScreenState extends State<ReaderScreen>
         if (didPop) return;
         _closeReader();
       },
-      child: Scaffold(
-        backgroundColor: themeColors.background,
-        // Search owns the IME through its modal route.  Resizing this scaffold
-        // would shrink a simulated page behind the sheet and force a visible
-        // repagination of the reader body.
-        resizeToAvoidBottomInset: false,
-        body: Stack(
-          key: _readerStackKey,
-          children: [
+      child: ReaderEyeShieldOverlay(
+        extraDimLevel: _settings.extraDimLevel,
+        warmEyeShield: _settings.warmEyeShield,
+        child: Scaffold(
+          backgroundColor: themeColors.background,
+          // Search owns the IME through its modal route.  Resizing this scaffold
+          // would shrink a simulated page behind the sheet and force a visible
+          // repagination of the reader body.
+          resizeToAvoidBottomInset: false,
+          body: Stack(
+            key: _readerStackKey,
+            children: [
             // ── Stable reader background ─────────────
             // The book-opening route draws the visible shared-element
             // choreography. This layer simply guarantees an opaque reading
@@ -2307,9 +2584,11 @@ class _ReaderScreenState extends State<ReaderScreen>
                 if (notification is ScrollStartNotification &&
                     notification.dragDetails != null) {
                   _pinnedReadingAnchor = null;
+                  _sessionTracker?.recordUserActivity();
                 } else if (notification is UserScrollNotification &&
                     notification.direction != ScrollDirection.idle) {
                   _pinnedReadingAnchor = null;
+                  _sessionTracker?.recordUserActivity();
                 } else if (notification is ScrollEndNotification) {
                   if (_showOverlay) _scheduleChromeAlignment();
                   if (_settings.readingMode == ReaderReadingMode.continuous) {
@@ -2349,26 +2628,30 @@ class _ReaderScreenState extends State<ReaderScreen>
                     onPointerMove: (event) =>
                         _handleReadingPointerMove(event, width, readerHeight),
                     onPointerUp: (event) =>
-                        _handleReadingPointerUp(event, width),
+                        _handleReadingPointerUp(event, width, readerHeight),
                     onPointerCancel: _handleReadingPointerCancel,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onHorizontalDragStart:
-                          _settings.readingMode != ReaderReadingMode.chapter
+                          _settings.readingMode != ReaderReadingMode.chapter ||
+                              _brightnessDragging
                           ? null
                           : _handleHorizontalDragStart,
                       onHorizontalDragUpdate:
-                          _settings.readingMode != ReaderReadingMode.chapter
+                          _settings.readingMode != ReaderReadingMode.chapter ||
+                              _brightnessDragging
                           ? null
                           : (details) =>
                                 _handleHorizontalDragUpdate(details, width),
                       onHorizontalDragEnd:
-                          _settings.readingMode != ReaderReadingMode.chapter
+                          _settings.readingMode != ReaderReadingMode.chapter ||
+                              _brightnessDragging
                           ? null
                           : (details) =>
                                 _handleHorizontalDragEnd(details, width),
                       onHorizontalDragCancel:
-                          _settings.readingMode != ReaderReadingMode.chapter
+                          _settings.readingMode != ReaderReadingMode.chapter ||
+                              _brightnessDragging
                           ? null
                           : _handleHorizontalDragCancel,
                       child: AnimatedContainer(
@@ -2421,6 +2704,102 @@ class _ReaderScreenState extends State<ReaderScreen>
               ),
             ),
 
+            // ── Whisper-quiet micro status footer ──
+            if (_settings.showReadingStatusBar &&
+                !_showOverlay &&
+                !_autoScrollController.isActive)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: viewPadding.bottom + 2,
+                child: ValueListenableBuilder<_ReaderFooterMetrics>(
+                  valueListenable: _statusFooterNotifier,
+                  builder: (context, metrics, _) => ReaderStatusFooter(
+                    colors: themeColors,
+                    chapterTitle: metrics.chapterTitle,
+                    progressFraction: metrics.progressFraction,
+                    currentPage: metrics.currentPage,
+                    totalPages: metrics.totalPages,
+                    horizontalPadding: horizontalPadding,
+                  ),
+                ),
+              ),
+
+            // ── Transient left-edge brightness HUD ──
+            Positioned(
+              left: contentInsets.left + 16,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: ReaderBrightnessHud(
+                  colors: themeColors,
+                  brightness: _readerBrightness ?? _brightnessHudValue,
+                  visible: _brightnessHudVisible,
+                  isDragging: _brightnessDragging,
+                  isSystemAuto: _readerBrightness == null,
+                  onAutoHide: () {
+                    if (mounted &&
+                        !_brightnessDragging &&
+                        _brightnessHudVisible) {
+                      setState(() => _brightnessHudVisible = false);
+                    }
+                  },
+                ),
+              ),
+            ),
+
+            // ── Hands-free Auto-Scroll floating dock ──
+            if (_autoScrollController.isActive &&
+                !_showOverlay &&
+                !_readerModalOpen)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ReaderAutoScrollBar(
+                    colors: themeColors,
+                    speed: _autoScrollController.speed,
+                    isPaused: _autoScrollController.isPaused,
+                    isTouchPaused: _autoScrollController.isTouchPaused,
+                    canDecreaseSpeed: _autoScrollController.canDecreaseSpeed,
+                    canIncreaseSpeed: _autoScrollController.canIncreaseSpeed,
+                    onDecreaseSpeed: () {
+                      _autoScrollController.decreaseSpeed();
+                      _persistAutoScrollSpeed(_autoScrollController.speed);
+                    },
+                    onIncreaseSpeed: () {
+                      _autoScrollController.increaseSpeed();
+                      _persistAutoScrollSpeed(_autoScrollController.speed);
+                    },
+                    onResetSpeed: () {
+                      _autoScrollController.setSpeed(
+                        ReaderAutoScrollController.defaultSpeed,
+                      );
+                      _persistAutoScrollSpeed(_autoScrollController.speed);
+                    },
+                    onTogglePause: _autoScrollController.togglePause,
+                    onClose: _autoScrollController.stop,
+                  ),
+                ),
+              ),
+
+            // ── Non-linear jump-back / redo pill ──
+            Positioned.fill(
+              child: ReaderJumpBackPill(
+                controller: _jumpHistoryController,
+                colors: themeColors,
+                currentPositionProvider: () => _currentJumpEntry(),
+                onJumpTo: _jumpToHistoryEntry,
+                bottomInset: _showOverlay
+                    ? (_book.chapters.length > 1 ? 132.0 : 90.0)
+                    : (_autoScrollController.isActive
+                          ? 76.0
+                          : (_settings.showReadingStatusBar ? 34.0 : 18.0)),
+              ),
+            ),
+
             _buildReaderHeaderBar(
               themeColors: themeColors,
               stableTopInset: stableTopInset,
@@ -2432,6 +2811,7 @@ class _ReaderScreenState extends State<ReaderScreen>
               contentInsets: contentInsets,
             ),
           ],
+        ),
         ),
       ),
     );

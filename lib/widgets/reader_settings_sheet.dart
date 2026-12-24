@@ -45,6 +45,12 @@ class ReaderSettingsSheet extends StatefulWidget {
   /// Optional active state flag for the hands-free auto-scroll button.
   final bool autoScrollActive;
 
+  /// Optional trigger to open the local non-destructive Text Polish sheet.
+  final VoidCallback? onOpenTextPolish;
+
+  /// Active count of text polish features/rules currently enabled for badge display.
+  final int activeTextPolishCount;
+
   const ReaderSettingsSheet({
     super.key,
     required this.settings,
@@ -57,6 +63,8 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.onBrightnessChanged,
     this.onStartAutoScroll,
     this.autoScrollActive = false,
+    this.onOpenTextPolish,
+    this.activeTextPolishCount = 0,
   });
 
   static const _fontSizes = <double>[16.0, 18.0, 20.0, 22.0, 24.0];
@@ -353,6 +361,110 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           onSelect: (spacing) =>
               widget.onChange(_settings.copyWith(paragraphSpacing: spacing)),
         ),
+        if (widget.onOpenTextPolish != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          _buildTextPolishEntry(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildTextPolishEntry() {
+    final activeCount = widget.activeTextPolishCount;
+    final isDark = AppOverlayTheme.isDark(_colors);
+    return _buildGroupedCard(
+      children: [
+        Semantics(
+          button: true,
+          label: activeCount > 0 ? '排版净化，已启用 $activeCount 项' : '排版净化',
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                widget.onOpenTextPolish!();
+              },
+              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 18,
+                      color: activeCount > 0
+                          ? _colors.accent
+                          : _colors.secondary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '排版净化',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _colors.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '过滤广告行、规整空行、标点修正与替换词',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _colors.secondary,
+                              fontSize: 12,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    if (activeCount > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _colors.accent.withValues(
+                            alpha: isDark ? 0.22 : 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                        child: Text(
+                          '已开 $activeCount',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: _colors.accent,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: _colors.secondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -555,12 +667,14 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           numericValue: _settings.theme.index,
         ),
         const SizedBox(height: AppSpacing.xs + 2),
-        Row(
-          children: [
-            for (var i = 0; i < ReaderThemeMode.values.length; i++) ...[
-              if (i > 0) const SizedBox(width: 6),
-              Expanded(
-                child: _ThemeSwatchButton(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          clipBehavior: Clip.none,
+          child: Row(
+            children: [
+              for (var i = 0; i < ReaderThemeMode.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                _ThemeSwatchButton(
                   mode: ReaderThemeMode.values[i],
                   selected: _settings.theme == ReaderThemeMode.values[i],
                   colors: _colors,
@@ -568,9 +682,9 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                     _settings.copyWith(theme: ReaderThemeMode.values[i]),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
 
         // ── 阅读亮度（仅提供回调时展示）──
@@ -1259,7 +1373,8 @@ class _ThemeSwatchButton extends StatelessWidget {
             child: AnimatedContainer(
               duration: AppMotion.control,
               curve: AppMotion.controlCurve,
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              constraints: const BoxConstraints(minWidth: 56),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: bgFill,
                 borderRadius: BorderRadius.circular(AppRadius.md),
@@ -1276,7 +1391,7 @@ class _ThemeSwatchButton extends StatelessWidget {
                   Text(
                     mode.label,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -1320,6 +1435,8 @@ class _ThemeSwatchButton extends StatelessWidget {
         border: Border.all(
           color: mode == ReaderThemeMode.black
               ? const Color(0xFF4A443E)
+              : mode == ReaderThemeMode.midnight
+              ? const Color(0xFF3E526E)
               : preview.border,
           width: 1,
         ),

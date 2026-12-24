@@ -444,12 +444,14 @@ void main() {
     });
   });
 
-  group('Wave 5 — 4-Theme WCAG AA contrast, upgraded sheets & Undo restore', () {
-    test('All 4 themes meet WCAG AA (>= 4.5:1) for primary and secondary text', () {
+  group('Wave 5 — 6-Theme WCAG AA contrast, upgraded sheets & Undo restore', () {
+    test('All 6 themes meet WCAG AA (>= 4.5:1) for primary and secondary text', () {
       for (final mode in const <ReaderThemeMode>[
         ReaderThemeMode.light,
         ReaderThemeMode.warm,
+        ReaderThemeMode.sage,
         ReaderThemeMode.dark,
+        ReaderThemeMode.midnight,
         ReaderThemeMode.black,
       ]) {
         final c = AppTheme.getReaderTheme(mode);
@@ -467,6 +469,16 @@ void main() {
           _contrastRatio(c.secondary, c.headerBg),
           greaterThanOrEqualTo(4.5),
           reason: '$mode secondary text on headerBg',
+        );
+        expect(
+          _contrastRatio(c.accent, c.background),
+          greaterThanOrEqualTo(4.5),
+          reason: '$mode accent on background',
+        );
+        expect(
+          _contrastRatio(AppOverlayTheme.onAccent(c), c.accent),
+          greaterThanOrEqualTo(4.5),
+          reason: '$mode onAccent on accent',
         );
       }
     });

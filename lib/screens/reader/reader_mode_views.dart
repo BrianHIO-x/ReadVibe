@@ -319,6 +319,9 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
             key: ValueKey('continuous-$_continuousViewGeneration'),
             controller: _scrollController,
             primary: false,
+            physics: _brightnessDragging
+                ? const NeverScrollableScrollPhysics()
+                : null,
             center: _book.chapters.isEmpty
                 ? null
                 : _continuousKeyFor(_continuousAnchorChapterIndex),
@@ -873,13 +876,16 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       );
     }
 
+    final effectivePhysics =
+        physics ??
+        (_brightnessDragging ? const NeverScrollableScrollPhysics() : null);
     final Widget scrollView;
     if (measuredExtents != null) {
       scrollView = ListView.custom(
         key: scrollViewKey,
         controller: controller,
         primary: false,
-        physics: physics,
+        physics: effectivePhysics,
         scrollCacheExtent: simulationPage
             ? const ScrollCacheExtent.pixels(0)
             : const ScrollCacheExtent.pixels(900),
@@ -905,7 +911,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
         key: scrollViewKey,
         controller: controller,
         primary: false,
-        physics: physics,
+        physics: effectivePhysics,
         scrollCacheExtent: const ScrollCacheExtent.pixels(900),
         padding: scrollViewPadding,
         itemCount: itemCount,

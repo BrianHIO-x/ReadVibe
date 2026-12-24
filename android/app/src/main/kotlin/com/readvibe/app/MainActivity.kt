@@ -3,6 +3,7 @@ package com.readvibe.app
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -10,6 +11,7 @@ import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
     private var readerWindow: ReaderWindowHandler? = null
+    private var ergonomicsHandler: ReaderErgonomicsHandler? = null
     private var biometricHandler: BiometricHandler? = null
     private var motionHandler: MotionHandler? = null
     private var updateHandler: AppUpdateHandler? = null
@@ -46,6 +48,7 @@ class MainActivity : FlutterActivity() {
         disposeHandlers()
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         readerWindow = ReaderWindowHandler(this, messenger)
+        ergonomicsHandler = ReaderErgonomicsHandler(this, messenger)
         biometricHandler = BiometricHandler(this, messenger)
         motionHandler = MotionHandler(this, messenger)
         updateHandler = AppUpdateHandler(this, messenger)
@@ -61,6 +64,11 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         disposeHandlers()
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (ergonomicsHandler?.handleKeyEvent(event) == true) return true
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onPause() {
@@ -93,6 +101,8 @@ class MainActivity : FlutterActivity() {
     private fun disposeHandlers() {
         readerWindow?.dispose()
         readerWindow = null
+        ergonomicsHandler?.dispose()
+        ergonomicsHandler = null
         biometricHandler?.dispose()
         biometricHandler = null
         motionHandler?.dispose()

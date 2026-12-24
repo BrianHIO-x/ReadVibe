@@ -56,7 +56,82 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     if (selectedChapter == null || !mounted) return;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
+    if (selectedChapter != _chapterIndex) {
+      _recordJumpBeforeNavigation(
+        reasonLabel: '目录',
+        targetChapterIndex: selectedChapter!,
+      );
+    }
     _openChapter(selectedChapter!);
+  }
+
+  ReaderJumpEntry? _currentJumpEntry({String reasonLabel = ''}) {
+    if (_book.chapters.isEmpty) return null;
+    final anchor = _captureReadingTextAnchor(_currentScrollSnapshot());
+    final chapterIdx = (anchor?.chapterIndex ?? _chapterIndex).clamp(
+      0,
+      _book.chapters.length - 1,
+    );
+    return ReaderJumpEntry(
+      chapterIndex: chapterIdx,
+      paragraphIndex: anchor?.paragraphIndex ?? 0,
+      characterOffset: anchor?.characterOffset ?? 0,
+      chapterTitle: _epubLayout.formatChapterTitle(
+        _book.chapters[chapterIdx].title,
+      ),
+      reasonLabel: reasonLabel,
+    );
+  }
+
+  void _recordJumpBeforeNavigation({
+    required String reasonLabel,
+    int? targetChapterIndex,
+    int targetParagraphIndex = 0,
+    int targetCharacterOffset = 0,
+  }) {
+    final origin = _currentJumpEntry(reasonLabel: reasonLabel);
+    if (origin == null) return;
+    ReaderJumpEntry? destination;
+    if (targetChapterIndex != null &&
+        targetChapterIndex >= 0 &&
+        targetChapterIndex < _book.chapters.length) {
+      destination = ReaderJumpEntry(
+        chapterIndex: targetChapterIndex,
+        paragraphIndex: math.max(0, targetParagraphIndex),
+        characterOffset: math.max(0, targetCharacterOffset),
+        chapterTitle: _epubLayout.formatChapterTitle(
+          _book.chapters[targetChapterIndex].title,
+        ),
+      );
+      if (origin.isSameLocation(destination)) return;
+    }
+    _jumpHistoryController.recordEntry(origin, destination: destination);
+  }
+
+  void _jumpToHistoryEntry(ReaderJumpEntry entry) {
+    if (entry.chapterIndex < 0 || entry.chapterIndex >= _book.chapters.length) {
+      return;
+    }
+    _pinnedReadingAnchor = null;
+    final anchor = ReadingTextAnchor(
+      chapterIndex: entry.chapterIndex,
+      paragraphIndex: math.max(0, entry.paragraphIndex),
+      characterOffset: math.max(0, entry.characterOffset),
+      isChapterTop: entry.paragraphIndex == 0 && entry.characterOffset == 0,
+    );
+    _beginReadingModeReload();
+    if (_settings.readingMode == ReaderReadingMode.continuous) {
+      _switchContinuousChapter(entry.chapterIndex, startAtTop: true);
+      _requestContinuousRestore(0, textAnchor: anchor);
+    } else {
+      _switchChapter(entry.chapterIndex, startAtTop: true);
+      _requestScrollRestore(
+        offset: 0,
+        progress: 0,
+        preferProgress: false,
+        textAnchor: anchor,
+      );
+    }
   }
 
   void _handleTocGroupExpansionChanged(String groupId, bool expanded) {
@@ -915,6 +990,12 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       _showReaderMessage('这条笔记指向的章节已不存在', tone: AppToastTone.error);
       return;
     }
+    _recordJumpBeforeNavigation(
+      reasonLabel: '笔记',
+      targetChapterIndex: note.chapterIndex,
+      targetParagraphIndex: math.max(0, note.paragraphIndex),
+      targetCharacterOffset: math.max(0, note.startOffset),
+    );
     _pinnedReadingAnchor = null;
     final anchor = ReadingTextAnchor(
       chapterIndex: note.chapterIndex,
@@ -941,6 +1022,12 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       _showReaderMessage('这条书签指向的章节已不存在', tone: AppToastTone.error);
       return;
     }
+    _recordJumpBeforeNavigation(
+      reasonLabel: '书签',
+      targetChapterIndex: mark.chapterIndex,
+      targetParagraphIndex: mark.paragraphIndex,
+      targetCharacterOffset: mark.characterOffset,
+    );
     _pinnedReadingAnchor = null;
     final anchor = ReadingTextAnchor(
       chapterIndex: mark.chapterIndex,
@@ -1110,6 +1197,12 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
             characterOffset: 0,
           )
         : null;
+    _recordJumpBeforeNavigation(
+      reasonLabel: '链接',
+      targetChapterIndex: target.chapterIndex,
+      targetParagraphIndex: anchor?.paragraphIndex ?? 0,
+      targetCharacterOffset: 0,
+    );
     if (_settings.readingMode == ReaderReadingMode.continuous) {
       _beginReadingModeReload();
       _switchContinuousChapter(target.chapterIndex, startAtTop: true);
@@ -1148,6 +1241,53 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     return paragraph;
   }
 
+  Future<void> _presentTextPolishSheet() async {
+    if (!mounted || _readerModalOpen) return;
+    final themeColors = _readerThemeColors;
+    _beginReaderModal();
+    try {
+      await showTextPolishSheet(
+        context: context,
+        initialConfig: _textPolishConfig,
+        colors: themeColors,
+        bookTitle: _book.title,
+        onChanged: _applyTextPolishConfig,
+      );
+    } finally {
+      _endReaderModal();
+    }
+  }
+
+  void _applyTextPolishConfig(TextPolishConfig next) {
+    if (next == _textPolishConfig) return;
+    final snapshot = _currentScrollSnapshot();
+    _textPolishConfig = next;
+    _layoutCache.setTextPolishConfig(next);
+    _discardPageTurnSnapshot();
+    _discardReversePageTurnSnapshot();
+    unawaited(
+      _textPolishService.saveConfig(next, bookId: _book.id).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        debugPrint('Failed to save text polish config: $error');
+        debugPrintStack(stackTrace: stack);
+      }),
+    );
+    if (!mounted) return;
+    _setReaderState(() {});
+    if (_settings.readingMode == ReaderReadingMode.continuous) {
+      _requestContinuousRestore(snapshot.progress, offset: snapshot.offset);
+    } else {
+      _requestScrollRestore(
+        offset: snapshot.offset,
+        progress: snapshot.progress,
+        preferProgress: false,
+      );
+      _scheduleSimulationSnapshotWarmup();
+    }
+  }
+
   void _showSettings() => unawaited(_presentSettings());
 
   Future<void> _presentSettings() async {
@@ -1157,6 +1297,8 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         _pendingContinuousTextAnchor ??
         _captureReadingTextAnchor(_currentScrollSnapshot());
     var sheetSettings = _settings;
+    var openTextPolishAfterClose = false;
+    var startAutoScrollAfterClose = false;
     _beginReaderModal();
     try {
       await showAppSheet<void>(
@@ -1169,7 +1311,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
           duration: AppMotion.settingsSheet,
           reverseDuration: AppMotion.settingsSheetClose,
         ),
-        builder: (_) => StatefulBuilder(
+        builder: (sheetContext) => StatefulBuilder(
           builder: (context, setSheetState) {
             final themeColors = AppTheme.getReaderTheme(
               sheetSettings.theme,
@@ -1179,6 +1321,33 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
               settings: sheetSettings,
               colors: themeColors,
               powerSaveMode: MotionService.powerSaveMode,
+              brightness: _readerBrightness,
+              onBrightnessChanged: (value) {
+                _readerBrightness = value;
+                if (value != null) _brightnessHudValue = value;
+                _ignorePlatformFuture(
+                  ReaderErgonomicsService.setBrightness(value),
+                  'set brightness from settings sheet',
+                );
+                setSheetState(() {});
+                _setReaderState(() {});
+              },
+              autoScrollActive: _autoScrollController.isActive,
+              onStartAutoScroll: () {
+                if (_autoScrollController.isActive) {
+                  _autoScrollPausedForModal = false;
+                  _autoScrollController.stop();
+                  setSheetState(() {});
+                } else {
+                  startAutoScrollAfterClose = true;
+                  Navigator.of(sheetContext).pop();
+                }
+              },
+              activeTextPolishCount: _textPolishConfig.activeFeatureCount,
+              onOpenTextPolish: () {
+                openTextPolishAfterClose = true;
+                Navigator.of(sheetContext).pop();
+              },
               onChange: (newSettings) {
                 setSheetState(() => sheetSettings = newSettings);
                 _queueSettingsApply(newSettings);
@@ -1214,6 +1383,25 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         _flushPendingSettingsApply();
       }
       _endReaderModal();
+    }
+    if (!mounted) return;
+    if (openTextPolishAfterClose) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await _presentTextPolishSheet();
+      return;
+    }
+    if (startAutoScrollAfterClose) {
+      if (_showOverlay) {
+        _setReaderState(() {
+          _showOverlay = false;
+          _scrubChapterIndex = null;
+        });
+        _hideStatusBarForReader();
+      }
+      _autoScrollController.start(
+        mode: AutoScrollMode.fromReadingMode(_settings.readingMode),
+        speed: _settings.autoScrollSpeed,
+      );
     }
   }
 
@@ -1279,6 +1467,12 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     final matchLen = result.matchedText.isNotEmpty
         ? result.matchedText.length
         : 1;
+    _recordJumpBeforeNavigation(
+      reasonLabel: '搜索',
+      targetChapterIndex: result.chapterIndex,
+      targetParagraphIndex: result.paragraphIndex,
+      targetCharacterOffset: startOffset,
+    );
     final anchor = ReadingTextAnchor(
       chapterIndex: result.chapterIndex,
       paragraphIndex: result.paragraphIndex,

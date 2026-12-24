@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../models/reader_settings.dart';
 import 'app_button_styles.dart';
 import 'app_spacing.dart';
+import 'reader_comfort_palettes.dart';
 
 /// Warm minimalist design system
 class AppTheme {
@@ -55,6 +56,7 @@ class AppTheme {
       border: Color(0xFFE8E0D4),
       accent: Color(0xFFB3543A),
     ),
+    ReaderThemeMode.sage: kSageReaderColors,
     ReaderThemeMode.dark: ReaderThemeColors(
       background: Color(0xFF1A1816),
       text: Color(0xFFE8DFD4),
@@ -63,6 +65,7 @@ class AppTheme {
       border: Color(0xFF3A3530),
       accent: Color(0xFFE3936F),
     ),
+    ReaderThemeMode.midnight: kMidnightReaderColors,
     // OLED panels leave black pixels unlit. The text is a shade dimmer than
     // the dark theme's so it does not bloom against the black.
     ReaderThemeMode.black: ReaderThemeColors(

@@ -27,6 +27,7 @@ import '../services/incoming_file_service.dart';
 import '../services/library_backup_service.dart';
 import '../services/private_shelf_lock.dart';
 import '../services/reading_session_store.dart';
+import '../services/reading_stats_service.dart';
 import '../services/storage_service.dart';
 import '../services/update_service.dart';
 import '../theme/app_button_styles.dart';
@@ -45,6 +46,7 @@ import '../widgets/library_batch_bar.dart';
 import '../widgets/library_group_bar.dart';
 import '../widgets/library_reorder_grid.dart';
 import '../widgets/library_search_controls.dart';
+import '../widgets/shelf_continue_card.dart';
 import '../widgets/side_drawer.dart';
 import 'library_notes_screen.dart';
 import 'pdf_reader_screen.dart';
@@ -96,6 +98,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   late final LibraryUpdateController _updateController;
   late final PrivateShelfController _privateShelf;
   final _sessionStore = ReadingSessionStore();
+  final _readingStatsService = ReadingStatsService();
   late final Future<void> _privateConfigReady;
   final _selection = LibrarySelectionController();
 
@@ -105,6 +108,12 @@ class _LibraryScreenState extends State<LibraryScreen>
   List<String> _shelfGroups = const <String>[];
   String? _selectedGroup;
   ReaderSettings _settings = const ReaderSettings();
+  ReadingStatsSummary _readingStats = const ReadingStatsSummary(
+    todayMinutes: 0,
+    streakDays: 0,
+    totalMinutes: 0,
+    bookMinutes: 0,
+  );
 
   bool _loading = true;
   bool _importing = false;
@@ -391,10 +400,19 @@ class _LibraryScreenState extends State<LibraryScreen>
         _storage.getSettings(),
         _storage.getShelfGroups(private: private),
         _privateConfigReady,
+        _readingStatsService.getSummary().catchError(
+          (Object _) => const ReadingStatsSummary(
+            todayMinutes: 0,
+            streakDays: 0,
+            totalMinutes: 0,
+            bookMinutes: 0,
+          ),
+        ),
       ]);
       final books = results[0] as List<Book>;
       final storedSettings = results[1] as ReaderSettings;
       final groups = results[2] as List<String>;
+      final readingStats = results[4] as ReadingStatsSummary;
       final settings = await _fontService.ensureImportedFontLoaded(
         storedSettings,
       );
@@ -426,6 +444,7 @@ class _LibraryScreenState extends State<LibraryScreen>
             }
           }
           _settings = settings;
+          _readingStats = readingStats;
           _loading = false;
         });
         _privateShelf.syncThemeColors(_feedbackColors);
@@ -1113,6 +1132,9 @@ class _LibraryScreenState extends State<LibraryScreen>
                   Navigator.of(context).pop();
                   unawaited(_openLibraryNotes());
                 },
+                todayReadingMinutes: _readingStats.todayMinutes,
+                readingStreakDays: _readingStats.streakDays,
+                totalReadingMinutes: _readingStats.totalMinutes,
               ),
             );
           },
@@ -2464,6 +2486,73 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  Book? _resolveContinueReadingBook(List<Book> shelfBooks) {
+    if (!_settings.showContinueReadingCard ||
+        _reorderMode ||
+        _selection.isSelecting ||
+        _hasAnyShelfConstraint) {
+      return null;
+    }
+    Book? latestBook;
+    DateTime? latestDate;
+    for (final book in shelfBooks) {
+      if (book.isPrivate != _privateMode) continue;
+      final availability =
+          _availabilityMap[book.id] ?? BookAvailability.available;
+      if (availability.blocksOpening) continue;
+      final progress = _progressMap[book.id];
+      if (progress == null) continue;
+      if (latestDate == null || progress.lastReadDate.isAfter(latestDate)) {
+        latestBook = book;
+        latestDate = progress.lastReadDate;
+      }
+    }
+    return latestBook;
+  }
+
+  Future<void> _openBookFromContinueCard(Book book) async {
+    if (_openingBook || _exporting) return;
+    final availability =
+        _availabilityMap[book.id] ?? BookAvailability.available;
+    if (availability.blocksOpening) {
+      await _showUnavailableBookDialog(book, availability);
+      return;
+    }
+    if (availability == BookAvailability.resourceMissing) {
+      AppToast.info(
+        context,
+        '这本 EPUB 的图片资源已丢失，正文仍可继续阅读',
+        colors: _feedbackColors,
+        icon: Icons.image_not_supported_outlined,
+      );
+    }
+    _openingBook = true;
+    try {
+      await _openBook(book);
+    } finally {
+      _openingBook = false;
+    }
+  }
+
+  void _dismissContinueReadingCard() {
+    if (!_settings.showContinueReadingCard) return;
+    final updated = _settings.copyWith(showContinueReadingCard: false);
+    setState(() => _settings = updated);
+    _persistSettings(updated);
+    AppToast.info(
+      context,
+      '已隐藏“继续阅读”卡片',
+      colors: _feedbackColors,
+      actionLabel: '撤销',
+      onAction: () {
+        if (!mounted) return;
+        final restored = _settings.copyWith(showContinueReadingCard: true);
+        setState(() => _settings = restored);
+        _persistSettings(restored);
+      },
+    );
+  }
+
   Widget _buildBookGrid(
     ReaderThemeColors colors, {
     required List<Book> shelfBooks,
@@ -2488,6 +2577,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     final books = visibleBooks;
     final selecting = _selection.isSelecting;
+    final continueBook = _resolveContinueReadingBook(shelfBooks);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2504,12 +2594,13 @@ class _LibraryScreenState extends State<LibraryScreen>
               );
         final painted = BookCard.paintedHeight(context, cellWidth);
         final cellHeight = math.max(cellWidth / 0.52, painted);
+        final continueCardReserve = continueBook != null ? 156.0 : 0.0;
         final booksFit = _shelfBooksFitViewport(
           screenWidth: MediaQuery.sizeOf(context).width,
           viewportWidth: constraints.maxWidth,
           viewportHeight: constraints.maxHeight,
           bookCount: books.length,
-          topPadding: AppSpacing.md,
+          topPadding: AppSpacing.md + continueCardReserve,
           horizontalPadding: AppSpacing.md,
           gestureInset: selecting ? 0 : MediaQuery.paddingOf(context).bottom,
           paintedHeight: (w) => BookCard.paintedHeight(context, w),
@@ -2524,83 +2615,107 @@ class _LibraryScreenState extends State<LibraryScreen>
               if (booksFit) notification.disallowIndicator();
               return false;
             },
-            child: GridView.builder(
+            child: CustomScrollView(
               controller: _gridScrollController,
               physics: booksFit ? const PinnedShelfScrollPhysics() : null,
-              padding: EdgeInsets.fromLTRB(
-                AppSpacing.md,
-                AppSpacing.md,
-                AppSpacing.md,
-                booksFit
-                    ? 0
-                    : AppSpacing.md +
-                          (selecting
-                              ? AppSpacing.md
-                              : MediaQuery.paddingOf(context).bottom),
-              ),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: columns,
-                mainAxisExtent: cellHeight,
-                crossAxisSpacing: AppSpacing.xs,
-                mainAxisSpacing: AppSpacing.sm,
-              ),
-              itemCount: books.length,
-              findChildIndexCallback: (key) {
-                if (key is! ValueKey<String>) return null;
-                final index = books.indexWhere((book) => book.id == key.value);
-                return index < 0 ? null : index;
-              },
-              itemBuilder: (context, index) {
-                final book = books[index];
-                final cardKey = GlobalObjectKey('book-card-${book.id}');
-                final coverKey = GlobalObjectKey(
-                  'book-cover-source-${book.id}',
-                );
-                final card = RepaintBoundary(
-                  key: cardKey,
-                  child: BookCard(
-                    book: book,
-                    progress: _progressMap[book.id],
-                    availability:
-                        _availabilityMap[book.id] ?? BookAvailability.available,
-                    colors: colors,
-                    coverKey: coverKey,
-                    selectionMode: selecting,
-                    selected: selecting && _selection.isSelected(book.id),
-                    onTap: selecting
-                        ? () => _selection.toggle(book.id)
-                        : () => _openBookFromCover(book, coverKey),
-                    onLongPress: selecting
-                        ? () => _selection.toggle(book.id)
-                        : () => _showBookActions(book),
-                  ),
-                );
-
-                final staggerIndex = math.min(index, 11);
-                final start = (staggerIndex * 0.04).clamp(0.0, 0.6);
-                final interval = Interval(
-                  start,
-                  (start + 0.4).clamp(0.0, 1.0),
-                  curve: AppMotion.standard,
-                );
-                return AnimatedBuilder(
-                  key: ValueKey<String>(book.id),
-                  animation: _gridEntranceController,
-                  builder: (context, child) {
-                    final value = interval.transform(
-                      _gridEntranceController.value,
-                    );
-                    return Opacity(
-                      opacity: value,
-                      child: Transform.translate(
-                        offset: Offset(0, (1 - value) * 16),
-                        child: child,
+              slivers: [
+                if (continueBook != null)
+                  SliverToBoxAdapter(
+                    child: ShelfContinueCard(
+                      key: ValueKey<String>(
+                        'shelf-continue-card-${continueBook.id}',
                       ),
-                    );
-                  },
-                  child: card,
-                );
-              },
+                      book: continueBook,
+                      progress: _progressMap[continueBook.id],
+                      colors: colors,
+                      todayReadingMinutes: _readingStats.todayMinutes,
+                      onResume: () =>
+                          unawaited(_openBookFromContinueCard(continueBook)),
+                      onDismiss: _dismissContinueReadingCard,
+                    ),
+                  ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.md,
+                    continueBook != null ? AppSpacing.sm : AppSpacing.md,
+                    AppSpacing.md,
+                    booksFit
+                        ? 0
+                        : AppSpacing.md +
+                              (selecting
+                                  ? AppSpacing.md
+                                  : MediaQuery.paddingOf(context).bottom),
+                  ),
+                  sliver: SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisExtent: cellHeight,
+                      crossAxisSpacing: AppSpacing.xs,
+                      mainAxisSpacing: AppSpacing.sm,
+                    ),
+                    itemCount: books.length,
+                    findChildIndexCallback: (key) {
+                      if (key is! ValueKey<String>) return null;
+                      final index = books.indexWhere(
+                        (book) => book.id == key.value,
+                      );
+                      return index < 0 ? null : index;
+                    },
+                    itemBuilder: (context, index) {
+                      final book = books[index];
+                      final cardKey = GlobalObjectKey('book-card-${book.id}');
+                      final coverKey = GlobalObjectKey(
+                        'book-cover-source-${book.id}',
+                      );
+                      final card = RepaintBoundary(
+                        key: cardKey,
+                        child: BookCard(
+                          book: book,
+                          progress: _progressMap[book.id],
+                          availability:
+                              _availabilityMap[book.id] ??
+                              BookAvailability.available,
+                          colors: colors,
+                          coverKey: coverKey,
+                          selectionMode: selecting,
+                          selected: selecting && _selection.isSelected(book.id),
+                          onTap: selecting
+                              ? () => _selection.toggle(book.id)
+                              : () => _openBookFromCover(book, coverKey),
+                          onLongPress: selecting
+                              ? () => _selection.toggle(book.id)
+                              : () => _showBookActions(book),
+                        ),
+                      );
+
+                      final staggerIndex = math.min(index, 11);
+                      final start = (staggerIndex * 0.04).clamp(0.0, 0.6);
+                      final interval = Interval(
+                        start,
+                        (start + 0.4).clamp(0.0, 1.0),
+                        curve: AppMotion.standard,
+                      );
+                      return AnimatedBuilder(
+                        key: ValueKey<String>(book.id),
+                        animation: _gridEntranceController,
+                        builder: (context, child) {
+                          final value = interval.transform(
+                            _gridEntranceController.value,
+                          );
+                          return Opacity(
+                            opacity: value,
+                            child: Transform.translate(
+                              offset: Offset(0, (1 - value) * 16),
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: card,
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
         );

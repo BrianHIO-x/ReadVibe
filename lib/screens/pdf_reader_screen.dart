@@ -16,6 +16,8 @@ import '../repositories/reader_repositories.dart';
 import '../services/motion_service.dart';
 import '../services/pdf_comfort_prefs.dart';
 import '../services/pdf_renderer_service.dart';
+import '../services/reader_ergonomics_service.dart';
+import '../services/reading_stats_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_button_styles.dart';
 import '../theme/app_motion.dart';
@@ -33,8 +35,10 @@ import '../widgets/app_toast.dart';
 import '../widgets/book_search_sheet.dart';
 import '../widgets/pdf_page_text_sheet.dart';
 import '../widgets/pressable_scale.dart';
+import '../widgets/reader_brightness_overlay.dart';
 import '../widgets/reader_note_composer_sheet.dart';
 import '../widgets/reader_notes_hub_sheet.dart';
+import '../widgets/reader_status_footer.dart';
 
 class _PdfZoomTile {
   const _PdfZoomTile({
@@ -111,7 +115,21 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
   Map<int, String> _notes = <int, String>{};
   List<ReaderNote> _richNotes = const <ReaderNote>[];
   PdfDisplayTheme _displayTheme = PdfDisplayTheme.original;
-  ReaderThemeMode _appThemeMode = ReaderThemeMode.system;
+  ReaderSettings _readerSettings = const ReaderSettings();
+  ReaderThemeMode get _appThemeMode => _readerSettings.theme;
+  StreamSubscription<VolumeKeyDirection>? _volumeKeySub;
+  ReadingSessionTracker? _sessionTracker;
+  int _openModalCount = 0;
+  double? _readerBrightness;
+  double _systemBaselineBrightness = 0.5;
+  double _brightnessHudValue = 0.5;
+  bool _brightnessHudVisible = false;
+  bool _brightnessDragging = false;
+  int? _brightnessPointer;
+  Offset? _brightnessStartPos;
+  double _brightnessStartValue = 0.5;
+  bool _brightnessGestureLocked = false;
+  bool _suppressNextChromeTap = false;
   int? _sliderPage;
   String? _fatalError;
   Timer? _autoHideTimer;
@@ -147,6 +165,13 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     systemBrightness: MediaQuery.platformBrightnessOf(context),
   );
 
+  ReaderThemeColors get _statusFooterColors => switch (_displayTheme) {
+    PdfDisplayTheme.original => AppTheme.getReaderTheme(ReaderThemeMode.dark),
+    PdfDisplayTheme.paper => AppTheme.getReaderTheme(ReaderThemeMode.warm),
+    PdfDisplayTheme.dark => AppTheme.getReaderTheme(ReaderThemeMode.dark),
+    PdfDisplayTheme.black => AppTheme.getReaderTheme(ReaderThemeMode.black),
+  };
+
   int get _pageCount => _resolvedPageCount ?? widget.book.pageCount ?? 0;
   String? get _sourcePath => widget.book.sourcePath;
   double get _toastBottomOffset => _chromeVisible ? 124.0 : 0.0;
@@ -166,7 +191,184 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     if (widget.book.isPrivate) {
       unawaited(ReaderWindowController.setSecure(this, true));
     }
+    _volumeKeySub = ReaderErgonomicsService.volumeKeyStream.listen(
+      _handleVolumeKey,
+    );
     _loadProgress();
+  }
+
+  Future<void> _loadInitialBrightnessBaseline() async {
+    final value = await ReaderErgonomicsService.getBrightness();
+    if (!mounted) return;
+    if (value >= 0.0 && value <= 1.0) {
+      _systemBaselineBrightness = value;
+      if (_readerBrightness == null) {
+        _brightnessHudValue = value;
+      }
+    }
+  }
+
+  void _syncVolumeKeyCapture() {
+    final enabled =
+        mounted &&
+        _ready &&
+        _fatalError == null &&
+        _pageCount > 0 &&
+        _openModalCount == 0 &&
+        _readerSettings.volumeKeyPageTurn;
+    unawaited(ReaderErgonomicsService.setVolumeKeyCapture(enabled));
+  }
+
+  Future<T> _runWithPdfModal<T>(Future<T> Function() action) async {
+    _openModalCount++;
+    _clearBrightnessGesture(hideHud: true);
+    _syncVolumeKeyCapture();
+    try {
+      return await action();
+    } finally {
+      _openModalCount = math.max(0, _openModalCount - 1);
+      if (mounted) _syncVolumeKeyCapture();
+    }
+  }
+
+  void _handleVolumeKey(VolumeKeyDirection direction) {
+    if (!mounted ||
+        !_ready ||
+        _fatalError != null ||
+        _pageCount <= 0 ||
+        _openModalCount > 0 ||
+        !_readerSettings.volumeKeyPageTurn) {
+      return;
+    }
+    _sessionTracker?.recordUserActivity();
+    final forward = direction == VolumeKeyDirection.down;
+    if (_chromeVisible) {
+      _autoHideTimer?.cancel();
+      _setChromeVisible(false);
+    }
+    if (_verticalScroll) {
+      final scroll = _verticalScrollController;
+      if (scroll != null &&
+          scroll.hasClients &&
+          scroll.position.hasContentDimensions) {
+        final pos = scroll.position;
+        final step = math.max(1.0, pos.viewportDimension * 0.85);
+        final dest = (pos.pixels + (forward ? step : -step))
+            .clamp(pos.minScrollExtent, pos.maxScrollExtent)
+            .toDouble();
+        if ((dest - pos.pixels).abs() >= 1.0) {
+          if (MediaQuery.disableAnimationsOf(context)) {
+            scroll.jumpTo(dest);
+          } else {
+            unawaited(
+              scroll.animateTo(
+                dest,
+                duration: const Duration(milliseconds: 220),
+                curve: AppMotion.controlCurve,
+              ),
+            );
+          }
+        }
+        return;
+      }
+    }
+    final next = forward ? _currentPage + 1 : _currentPage - 1;
+    if (next >= 0 && next < _pageCount) {
+      unawaited(_goToPage(next));
+    }
+  }
+
+  void _handleEyeRestReminder(int continuousMinutes) {
+    if (!mounted) return;
+    AppToast.info(
+      context,
+      '已连续阅读 $continuousMinutes 分钟，眺望远方放松双眸片刻吧',
+      icon: Icons.visibility_outlined,
+      bottomOffset: _toastBottomOffset,
+      colors: _overlayColors,
+    );
+  }
+
+  void _clearBrightnessGesture({required bool hideHud}) {
+    final wasDragging = _brightnessDragging;
+    _brightnessPointer = null;
+    _brightnessStartPos = null;
+    _brightnessGestureLocked = false;
+    if (wasDragging || (hideHud && _brightnessHudVisible)) {
+      if (mounted) {
+        setState(() {
+          _brightnessDragging = false;
+          if (hideHud) _brightnessHudVisible = false;
+        });
+      }
+    }
+  }
+
+  void _handlePdfPointerDown(PointerDownEvent event) {
+    _sessionTracker?.recordUserActivity();
+    if (!_readerSettings.leftEdgeBrightnessGesture ||
+        _chromeVisible ||
+        _openModalCount > 0 ||
+        _zoomedPages.isNotEmpty ||
+        !_ready ||
+        _fatalError != null ||
+        event.localPosition.dx > 40.0) {
+      return;
+    }
+    _brightnessPointer = event.pointer;
+    _brightnessStartPos = event.localPosition;
+    _brightnessGestureLocked = false;
+    _brightnessStartValue = _readerBrightness ?? _systemBaselineBrightness;
+  }
+
+  void _handlePdfPointerMove(PointerMoveEvent event, double height) {
+    if (event.pointer != _brightnessPointer || _brightnessStartPos == null) {
+      return;
+    }
+    if (_chromeVisible || _openModalCount > 0 || _zoomedPages.isNotEmpty) {
+      _clearBrightnessGesture(hideHud: true);
+      return;
+    }
+    final delta = event.localPosition - _brightnessStartPos!;
+    if (!_brightnessGestureLocked) {
+      if (delta.dy.abs() >= 10.0 && delta.dy.abs() > delta.dx.abs() * 1.35) {
+        _brightnessGestureLocked = true;
+        _suppressNextChromeTap = true;
+        setState(() {
+          _brightnessDragging = true;
+          _brightnessHudVisible = true;
+        });
+      } else if (delta.dx.abs() >= 10.0 && delta.dx.abs() >= delta.dy.abs()) {
+        _clearBrightnessGesture(hideHud: false);
+        return;
+      }
+    }
+    if (_brightnessGestureLocked) {
+      final span = math.max(180.0, height * 0.55);
+      final next = (_brightnessStartValue - delta.dy / span)
+          .clamp(
+            ReaderErgonomicsService.minBrightness,
+            ReaderErgonomicsService.maxBrightness,
+          )
+          .toDouble();
+      _readerBrightness = next;
+      _brightnessHudValue = next;
+      _brightnessHudVisible = true;
+      unawaited(ReaderErgonomicsService.setBrightness(next));
+      setState(() {});
+    }
+  }
+
+  void _handlePdfPointerEnd(int pointer) {
+    if (pointer != _brightnessPointer) return;
+    final wasLocked = _brightnessGestureLocked;
+    _clearBrightnessGesture(hideHud: false);
+    if (wasLocked) {
+      _suppressNextChromeTap = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _suppressNextChromeTap = false;
+      });
+    }
   }
 
   void _onWindowMetricsChanged() {
@@ -221,7 +423,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     Map<int, String> notes = <int, String>{};
     List<ReaderNote> richNotes = const <ReaderNote>[];
     var displayTheme = PdfDisplayTheme.original;
-    var appThemeMode = ReaderThemeMode.system;
+    var readerSettings = const ReaderSettings();
     var comfort = const PdfComfortSettings();
     try {
       final values = await Future.wait<Object?>([
@@ -242,7 +444,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       notes = values[2] as Map<int, String>;
       displayTheme = values[3] as PdfDisplayTheme;
       richNotes = values[4] as List<ReaderNote>;
-      appThemeMode = (values[5] as ReaderSettings).theme;
+      readerSettings = values[5] as ReaderSettings;
       comfort = values[6] as PdfComfortSettings;
     } on Object catch (error, stackTrace) {
       debugPrint('Failed to load PDF state: $error');
@@ -259,7 +461,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       _notes = notes;
       _richNotes = richNotes;
       _displayTheme = displayTheme;
-      _appThemeMode = appThemeMode;
+      _readerSettings = readerSettings;
       _autoCropMargins = comfort.autoCropMargins;
       _verticalScroll = comfort.verticalScroll;
       _pageController = PageController(initialPage: page);
@@ -274,6 +476,15 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       }
       _ready = true;
     });
+    if (_pageCount > 0) {
+      _sessionTracker = ReadingSessionTracker(
+        bookId: widget.book.id,
+        eyeRestIntervalMinutes: readerSettings.eyeRestReminderMinutes,
+        onEyeRestReminder: _handleEyeRestReminder,
+      )..start();
+    }
+    _syncVolumeKeyCapture();
+    unawaited(_loadInitialBrightnessBaseline());
     MotionService.holdFor(const Duration(milliseconds: 320));
     WidgetsBinding.instance.scheduleFrame();
     if (_pageCount > 0) {
@@ -341,6 +552,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
 
   Future<void> _goToPage(int page, {bool animate = true}) async {
     if (_pageCount <= 0) return;
+    _sessionTracker?.recordUserActivity();
     final target = page.clamp(0, _pageCount - 1);
     final jumpDistance = (target - _currentPage).abs();
     _resetAllZooms();
@@ -604,6 +816,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
   void _handleVerticalScrollNotification(ScrollNotification notification) {
     if (_programmaticVerticalJump || _pageCount <= 0) return;
     if (notification is ScrollUpdateNotification) {
+      _sessionTracker?.recordUserActivity();
       final contentWidth = _verticalContentWidth > 0
           ? _verticalContentWidth
           : _resolveInitialVerticalContentWidth();
@@ -646,7 +859,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     }
   }
 
-  Future<void> _showPageJumpDialog() async {
+  Future<void> _showPageJumpDialog() => _runWithPdfModal(() async {
     _autoHideTimer?.cancel();
     final controller = TextEditingController(text: '${_currentPage + 1}');
     String? errorText;
@@ -704,7 +917,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     controller.dispose();
     if (page != null && mounted) await _goToPage(page);
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
   Future<void> _restorePdfBookmark(
     int pageIndex, {
@@ -794,7 +1007,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     }
   }
 
-  Future<void> _showBookmarks() async {
+  Future<void> _showBookmarks() => _runWithPdfModal(() async {
     _autoHideTimer?.cancel();
     final colors = _overlayColors;
     int? selectedPage;
@@ -888,7 +1101,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     );
     if (selectedPage != null && mounted) await _goToPage(selectedPage!);
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
   Future<void> _deletePdfBookmarkFromHub(
     int pageIndex, {
@@ -1198,7 +1411,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     return current.replaceAll(_ocrWhitespacePattern, ' ').trim();
   }
 
-  Future<void> _showPdfSearch({bool useOcr = false}) async {
+  Future<void> _showPdfSearch({bool useOcr = false}) => _runWithPdfModal(() async {
     _autoHideTimer?.cancel();
     final colors = _overlayColors;
     final selected = await showAppSheet<PdfTextSearchResult>(
@@ -1224,7 +1437,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     unawaited(_renderer.cancelSearch());
     if (selected != null && mounted) await _goToPage(selected.pageIndex);
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
   Future<({String text, PdfPageTextSource source})> _loadPageTextForSheet(
     String sourcePath,
@@ -1261,7 +1474,8 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
 
   /// Opens the current page's text sheet immediately with a loading indicator
   /// while embedded text extraction or on-device OCR runs asynchronously.
-  Future<void> _showCurrentPageText({bool forceOcr = false}) async {
+  Future<void> _showCurrentPageText({bool forceOcr = false}) =>
+      _runWithPdfModal(() async {
     final sourcePath = _sourcePath;
     if (sourcePath == null) return;
     _autoHideTimer?.cancel();
@@ -1297,9 +1511,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       await _editPageNoteFor(pageIndex, initialQuote: selectedQuote.trim());
     }
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
-  Future<void> _showPdfComfortSheet() async {
+  Future<void> _showPdfComfortSheet() => _runWithPdfModal(() async {
     _autoHideTimer?.cancel();
     await showAppSheet<void>(
       context: context,
@@ -1475,9 +1689,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       ),
     );
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
-  Future<void> _showPdfOutline() async {
+  Future<void> _showPdfOutline() => _runWithPdfModal(() async {
     final sourcePath = _sourcePath;
     if (sourcePath == null) return;
     _autoHideTimer?.cancel();
@@ -1604,7 +1818,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     );
     if (selected != null && mounted) await _goToPage(selected);
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
   Future<void> _deleteUnavailablePdf() async {
     if (_deleting) return;
@@ -2397,6 +2611,12 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_volumeKeySub?.cancel());
+    _volumeKeySub = null;
+    unawaited(ReaderErgonomicsService.setVolumeKeyCapture(false));
+    unawaited(ReaderErgonomicsService.setBrightness(null));
+    unawaited(_sessionTracker?.dispose());
+    _sessionTracker = null;
     _windowController.removeListener(_onWindowMetricsChanged);
     _searchSerial++;
     _autoHideTimer?.cancel();
@@ -2455,9 +2675,13 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     unawaited(_setWakelock(resumed));
     if (!resumed) {
       _autoHideTimer?.cancel();
+      unawaited(ReaderErgonomicsService.setVolumeKeyCapture(false));
       if (_ready && _fatalError == null) unawaited(_savePage(_currentPage));
-    } else if (_chromeVisible && ModalRoute.of(context)?.isCurrent == true) {
-      _scheduleChromeAutoHide();
+    } else {
+      _syncVolumeKeyCapture();
+      if (_chromeVisible && ModalRoute.of(context)?.isCurrent == true) {
+        _scheduleChromeAutoHide();
+      }
     }
   }
 
@@ -2546,44 +2770,92 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
             );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
-      child: Scaffold(
-        backgroundColor: _pdfPageBackground,
-        resizeToAvoidBottomInset: false,
-        body: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _toggleChrome,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (!_ready || controller == null)
-                const Center(child: CircularProgressIndicator())
-              else if (_fatalError != null)
-                _buildError(_fatalError!, allowDelete: true)
-              else if (_pageCount <= 0 || _sourcePath == null)
-                _buildError('PDF 文件数据不完整', allowDelete: true)
-              else if (_verticalScroll)
-                _buildContinuousVerticalReader(contentInsets)
-              else
-                _buildHorizontalPagedReader(controller, contentInsets),
+      child: ReaderEyeShieldOverlay(
+        extraDimLevel: _readerSettings.extraDimLevel,
+        warmEyeShield: _readerSettings.warmEyeShield,
+        child: Scaffold(
+          backgroundColor: _pdfPageBackground,
+          resizeToAvoidBottomInset: false,
+          body: LayoutBuilder(
+            builder: (context, constraints) => Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _handlePdfPointerDown,
+              onPointerMove: (event) =>
+                  _handlePdfPointerMove(event, constraints.maxHeight),
+              onPointerUp: (event) => _handlePdfPointerEnd(event.pointer),
+              onPointerCancel: (event) => _handlePdfPointerEnd(event.pointer),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (_suppressNextChromeTap) {
+                    _suppressNextChromeTap = false;
+                    return;
+                  }
+                  _sessionTracker?.recordUserActivity();
+                  _toggleChrome();
+                },
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (!_ready || controller == null)
+                      const Center(child: CircularProgressIndicator())
+                    else if (_fatalError != null)
+                      _buildError(_fatalError!, allowDelete: true)
+                    else if (_pageCount <= 0 || _sourcePath == null)
+                      _buildError('PDF 文件数据不完整', allowDelete: true)
+                    else if (_verticalScroll)
+                      _buildContinuousVerticalReader(contentInsets)
+                    else
+                      _buildHorizontalPagedReader(controller, contentInsets),
 
-              // ── Subtle micro progress pill (when chrome hidden) ──
-              if (_ready && _fatalError == null && _pageCount > 0)
-                _buildMicroProgressIndicator(contentInsets, mediaPadding),
+                    // ── Whisper-quiet micro status footer (when chrome hidden) ──
+                    if (_ready &&
+                        _fatalError == null &&
+                        _pageCount > 0 &&
+                        !_chromeVisible &&
+                        _readerSettings.showReadingStatusBar)
+                      _buildMicroProgressIndicator(contentInsets, mediaPadding),
 
-              // ── Top chrome ────────────────────────────────
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: _buildTopBar(chromeInsets),
+                    // ── Transient left-edge brightness HUD ──
+                    Positioned(
+                      left: contentInsets.left + 16,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: ReaderBrightnessHud(
+                          colors: _overlayColors,
+                          brightness: _readerBrightness ?? _brightnessHudValue,
+                          visible: _brightnessHudVisible,
+                          isDragging: _brightnessDragging,
+                          isSystemAuto: _readerBrightness == null,
+                          onAutoHide: () {
+                            if (mounted &&
+                                !_brightnessDragging &&
+                                _brightnessHudVisible) {
+                              setState(() => _brightnessHudVisible = false);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+
+                    // ── Top chrome ────────────────────────────────
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: _buildTopBar(chromeInsets),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _buildBottomBar(chromeInsets),
+                    ),
+                  ],
+                ),
               ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _buildBottomBar(chromeInsets),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -2604,6 +2876,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       onPageChanged: (page) {
         final prev = _currentPage;
         _resetZoomForPage(prev);
+        _sessionTracker?.recordUserActivity();
         setState(() => _currentPage = page);
         unawaited(_savePage(page));
         final metrics = _estimatedViewportMetrics();
@@ -2705,7 +2978,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
               scrollCacheExtent: ScrollCacheExtent.pixels(
                 constraints.maxHeight * 0.9,
               ),
-              physics: _zoomedPages.isNotEmpty
+              physics: _zoomedPages.isNotEmpty || _brightnessDragging
                   ? const NeverScrollableScrollPhysics()
                   : null,
               itemCount: _pageCount,
@@ -2944,65 +3217,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     final percent = ((pageNumber / _pageCount) * 100).round().clamp(0, 100);
     final label = '$pageNumber / $_pageCount · $percent%';
 
-    final (Color bg, Color fg, Color border) = switch (_displayTheme) {
-      PdfDisplayTheme.paper => (
-        const Color(0xFFD8CCB4).withValues(alpha: 0.88),
-        const Color(0xFF3E342A),
-        const Color(0xFF3E342A).withValues(alpha: 0.14),
-      ),
-      PdfDisplayTheme.black => (
-        const Color(0xFF121110).withValues(alpha: 0.86),
-        const Color(0xFFA8A097),
-        Colors.white.withValues(alpha: 0.08),
-      ),
-      PdfDisplayTheme.dark || PdfDisplayTheme.original => (
-        const Color(0xFF1E1F22).withValues(alpha: 0.86),
-        const Color(0xFFD2CEC8),
-        Colors.white.withValues(alpha: 0.10),
-      ),
-    };
-
     return Positioned(
-      left: contentInsets.left + 16,
-      right: contentInsets.right + 16,
-      bottom: safeBottom + 6,
-      child: IgnorePointer(
-        child: AnimatedOpacity(
-          opacity: _chromeVisible ? 0.0 : 1.0,
-          duration: AppMotion.menu,
-          curve: AppMotion.gentle,
-          child: Center(
-            child: Semantics(
-              label: '第 $pageNumber 页，共 $_pageCount 页，进度 $percent%',
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: bg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: border, width: 0.75),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 3,
-                  ),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      color: fg,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+      left: 0,
+      right: 0,
+      bottom: safeBottom + 2,
+      child: ReaderStatusFooter(
+        colors: _statusFooterColors,
+        progressText: label,
+        horizontalPadding: math.max(16.0, contentInsets.left + 12.0),
       ),
     );
   }
