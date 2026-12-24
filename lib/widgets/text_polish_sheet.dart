@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/text_polish_service.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
@@ -17,6 +18,7 @@ Future<TextPolishConfig?> showTextPolishSheet({
   required ReaderThemeColors colors,
   ValueChanged<TextPolishConfig>? onChanged,
   String? bookTitle,
+  String? sampleParagraph,
 }) {
   var latest = initialConfig;
   return showAppSheet<TextPolishConfig>(
@@ -26,6 +28,7 @@ Future<TextPolishConfig?> showTextPolishSheet({
       initialConfig: initialConfig,
       colors: colors,
       bookTitle: bookTitle,
+      sampleParagraph: sampleParagraph,
       onChanged: (next) {
         latest = next;
         onChanged?.call(next);
@@ -36,7 +39,8 @@ Future<TextPolishConfig?> showTextPolishSheet({
 
 /// Calm bottom sheet for configuring ReadVibe's local, non-destructive reading
 /// cleanup rules (ad/URL filter, blank-line normalization, CJK punctuation
-/// polish, and custom replace / block rules).
+/// polish, and custom replace / block rules) with a real-time before/after
+/// preview card.
 class TextPolishSheet extends StatefulWidget {
   const TextPolishSheet({
     super.key,
@@ -44,12 +48,22 @@ class TextPolishSheet extends StatefulWidget {
     required this.colors,
     this.onChanged,
     this.bookTitle,
+    this.sampleParagraph,
   });
+
+  /// Realistic CJK/ad/whitespace/punctuation demo sample used when the caller
+  /// does not supply a live paragraph from the current book.
+  static const String defaultSampleParagraph =
+      '天才一秒记住本站网址 www.example.com\n\n\n'
+      '  夜雨渐歇,山寺传来钟声!他轻声问:这便是归途吗?(雾色渐浓)  ';
 
   final TextPolishConfig initialConfig;
   final ReaderThemeColors colors;
   final ValueChanged<TextPolishConfig>? onChanged;
   final String? bookTitle;
+
+  /// Optional excerpt from the current book used by the live preview card.
+  final String? sampleParagraph;
 
   @override
   State<TextPolishSheet> createState() => _TextPolishSheetState();
@@ -218,14 +232,36 @@ class _TextPolishSheetState extends State<TextPolishSheet> {
   Widget build(BuildContext context) {
     final colors = widget.colors;
     final isDark = AppOverlayTheme.isDark(colors);
+    final isOledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !isDark && colors.background.computeLuminance() < 0.90;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.86;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
-    final cardSurface = Color.alphaBlend(
-      colors.text.withValues(alpha: isDark ? 0.045 : 0.025),
-      colors.headerBg,
-    );
-    final subtleBorder = colors.border.withValues(alpha: isDark ? 0.72 : 0.88);
+    final cardSurface = isChromaticLight
+        ? Color.alphaBlend(
+            Colors.white.withValues(alpha: 0.34),
+            colors.background,
+          )
+        : Color.alphaBlend(
+            colors.text.withValues(
+              alpha: isOledBlack ? 0.055 : (isDark ? 0.05 : 0.025),
+            ),
+            colors.headerBg,
+          );
+    final subtleBorder = isOledBlack
+        ? Color.lerp(colors.border, colors.text, 0.16)!
+        : (isChromaticLight
+              ? Color.alphaBlend(
+                  colors.text.withValues(alpha: 0.06),
+                  colors.border,
+                )
+              : colors.border.withValues(alpha: isDark ? 0.78 : 0.88));
     final dangerColor = AppOverlayTheme.danger(colors);
+    final customSample = widget.sampleParagraph?.trim();
+    final rawSample = (customSample != null && customSample.isNotEmpty)
+        ? widget.sampleParagraph!
+        : TextPolishSheet.defaultSampleParagraph;
+    final polishedSample = TextPolishService.applyToText(rawSample, _config);
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
@@ -325,6 +361,19 @@ class _TextPolishSheetState extends State<TextPolishSheet> {
                               ],
                             ),
                           ),
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+
+                        // ── Real-time before/after live preview card ─────
+                        _PolishLivePreviewCard(
+                          colors: colors,
+                          cardSurface: cardSurface,
+                          borderColor: subtleBorder,
+                          rawSample: rawSample,
+                          polishedSample: polishedSample,
+                          isCustomSample:
+                              customSample != null && customSample.isNotEmpty,
+                          isConfigActive: _config.isActive,
                         ),
                         const SizedBox(height: AppSpacing.xl),
 
@@ -443,6 +492,204 @@ class _TextPolishSheetState extends State<TextPolishSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _PolishLivePreviewCard extends StatelessWidget {
+  const _PolishLivePreviewCard({
+    required this.colors,
+    required this.cardSurface,
+    required this.borderColor,
+    required this.rawSample,
+    required this.polishedSample,
+    required this.isCustomSample,
+    required this.isConfigActive,
+  });
+
+  final ReaderThemeColors colors;
+  final Color cardSurface;
+  final Color borderColor;
+  final String rawSample;
+  final String polishedSample;
+  final bool isCustomSample;
+  final bool isConfigActive;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppOverlayTheme.isDark(colors);
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final hasChanges = polishedSample != rawSample;
+    final statusLabel = hasChanges ? '已实时净化' : '未产生变动';
+    final statusBg = hasChanges
+        ? colors.accent.withValues(alpha: isDark ? 0.22 : 0.12)
+        : colors.text.withValues(alpha: isDark ? 0.09 : 0.05);
+    final statusFg = hasChanges ? colors.accent : colors.secondary;
+    final paperWellColor = Color.alphaBlend(
+      colors.background.withValues(alpha: isDark ? 0.65 : 0.78),
+      cardSurface,
+    );
+
+    return Container(
+      key: const ValueKey<String>('text-polish-live-preview'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: cardSurface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(
+          color: hasChanges
+              ? colors.accent.withValues(alpha: isDark ? 0.36 : 0.28)
+              : borderColor,
+          width: 0.95,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.auto_fix_high_rounded,
+                size: 15,
+                color: colors.accent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  isCustomSample ? '清洗效果预览 · 当前书摘' : '清洗效果预览',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.text,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: statusBg,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  statusLabel,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: statusFg,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: paperWellColor,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(
+                color: borderColor.withValues(alpha: 0.72),
+                width: 0.75,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '清洗前',
+                  style: TextStyle(
+                    color: colors.secondary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  rawSample.replaceAll('\n', ' ↵ '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.secondary,
+                    fontSize: 12,
+                    height: 1.45,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: Divider(
+                    height: 1,
+                    color: borderColor.withValues(alpha: 0.65),
+                  ),
+                ),
+                Text(
+                  '清洗后',
+                  style: TextStyle(
+                    color: hasChanges ? colors.accent : colors.secondary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                AnimatedSwitcher(
+                  duration: reduced ? Duration.zero : AppMotion.fast,
+                  switchInCurve: AppMotion.controlCurve,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: SizedBox(
+                    key: ValueKey<String>(polishedSample),
+                    width: double.infinity,
+                    child: Text(
+                      polishedSample.trim().isEmpty
+                          ? '（该示例段落已被全部过滤）'
+                          : polishedSample,
+                      key: const ValueKey<String>(
+                        'text-polish-live-preview-output',
+                      ),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: polishedSample.trim().isEmpty
+                            ? colors.secondary
+                            : colors.text,
+                        fontSize: 13,
+                        height: 1.55,
+                        fontStyle: polishedSample.trim().isEmpty
+                            ? FontStyle.italic
+                            : FontStyle.normal,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!isConfigActive) ...[
+            const SizedBox(height: 6),
+            Text(
+              '开启上方开关或添加规则，即可实时对比净化前后效果',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.secondary,
+                fontSize: 11.5,
+                height: 1.35,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

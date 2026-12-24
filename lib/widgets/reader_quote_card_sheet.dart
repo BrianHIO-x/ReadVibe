@@ -17,12 +17,32 @@ import 'app_toast.dart';
 
 enum QuoteCardTemplate {
   xuanPaper('宣纸书笺'),
-  inkNight('墨韵深夜'),
+  sageLeaf('豆沙青笺'),
   minimalWhite('素雅留白'),
-  tintedGradient('典藏色卡');
+  tintedGradient('典藏色卡'),
+  inkNight('墨韵深夜'),
+  midnightInk('墨蓝星夜');
 
   const QuoteCardTemplate(this.label);
   final String label;
+}
+
+enum QuoteCardTextSize {
+  small('偏小', 14.0, 1.72, 12.5),
+  standard('标准', 16.0, 1.78, 13.5),
+  large('偏大', 18.5, 1.72, 14.5);
+
+  const QuoteCardTextSize(
+    this.label,
+    this.quoteFontSize,
+    this.quoteLineHeight,
+    this.noteFontSize,
+  );
+
+  final String label;
+  final double quoteFontSize;
+  final double quoteLineHeight;
+  final double noteFontSize;
 }
 
 /// Interactive quote-card studio that turns any excerpt/note into a visual
@@ -34,6 +54,8 @@ Future<void> showReaderQuoteCardSheet({
   String author = '',
   required ReaderNote note,
   Future<T> Function<T>(Future<T> Function() action)? runWithSystemDialog,
+  QuoteCardTemplate? initialTemplate,
+  QuoteCardTextSize initialTextSize = QuoteCardTextSize.standard,
 }) {
   return showAppSheet<void>(
     context: context,
@@ -45,6 +67,8 @@ Future<void> showReaderQuoteCardSheet({
       author: author,
       note: note,
       runWithSystemDialog: runWithSystemDialog,
+      initialTemplate: initialTemplate,
+      initialTextSize: initialTextSize,
     ),
   );
 }
@@ -56,6 +80,8 @@ class _ReaderQuoteCardSheet extends StatefulWidget {
     required this.author,
     required this.note,
     this.runWithSystemDialog,
+    this.initialTemplate,
+    this.initialTextSize = QuoteCardTextSize.standard,
   });
 
   final ReaderThemeColors colors;
@@ -63,6 +89,8 @@ class _ReaderQuoteCardSheet extends StatefulWidget {
   final String author;
   final ReaderNote note;
   final Future<T> Function<T>(Future<T> Function() action)? runWithSystemDialog;
+  final QuoteCardTemplate? initialTemplate;
+  final QuoteCardTextSize initialTextSize;
 
   @override
   State<_ReaderQuoteCardSheet> createState() => _ReaderQuoteCardSheetState();
@@ -72,10 +100,18 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
   final GlobalKey _cardBoundaryKey = GlobalKey();
   final _exporter = BookExportService();
 
-  QuoteCardTemplate _template = QuoteCardTemplate.xuanPaper;
+  late QuoteCardTemplate _template;
+  late QuoteCardTextSize _textSize;
   bool _includeNote = true;
   bool _includeChapter = true;
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _template = widget.initialTemplate ?? QuoteCardTemplate.xuanPaper;
+    _textSize = widget.initialTextSize;
+  }
 
   Future<void> _saveImage() async {
     if (_saving) return;
@@ -207,10 +243,11 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
                                   switchOutCurve: Curves.easeInCubic,
                                   child: KeyedSubtree(
                                     key: ValueKey<String>(
-                                      '${_template.name}_${_includeNote}_$_includeChapter',
+                                      '${_template.name}_${_textSize.name}_${_includeNote}_$_includeChapter',
                                     ),
                                     child: _QuoteCardCanvas(
                                       template: _template,
+                                      textSize: _textSize,
                                       bookTitle: widget.bookTitle,
                                       author: widget.author,
                                       note: widget.note,
@@ -231,8 +268,12 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
                           children: [
                             for (final tmpl in QuoteCardTemplate.values)
                               AppChoicePill(
+                                key: ValueKey<String>(
+                                  'quote-card-template-${tmpl.name}',
+                                ),
                                 label: tmpl.label,
                                 selected: _template == tmpl,
+                                compact: true,
                                 colors: colors,
                                 onTap: () {
                                   if (_saving) return;
@@ -244,6 +285,37 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
                         const SizedBox(height: AppSpacing.sm),
                         Wrap(
                           spacing: AppSpacing.sm,
+                          runSpacing: AppSpacing.xs,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '字号',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: colors.secondary,
+                              ),
+                            ),
+                            for (final size in QuoteCardTextSize.values)
+                              AppChoicePill(
+                                key: ValueKey<String>(
+                                  'quote-card-size-${size.name}',
+                                ),
+                                label: size.label,
+                                selected: _textSize == size,
+                                compact: true,
+                                colors: colors,
+                                onTap: () {
+                                  if (_saving) return;
+                                  setState(() => _textSize = size);
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          runSpacing: AppSpacing.xs,
                           children: [
                             if (widget.note.hasContent)
                               AppChoicePill(
@@ -340,6 +412,7 @@ class _ReaderQuoteCardSheetState extends State<_ReaderQuoteCardSheet> {
 class _QuoteCardCanvas extends StatelessWidget {
   const _QuoteCardCanvas({
     required this.template,
+    required this.textSize,
     required this.bookTitle,
     required this.author,
     required this.note,
@@ -348,11 +421,17 @@ class _QuoteCardCanvas extends StatelessWidget {
   });
 
   final QuoteCardTemplate template;
+  final QuoteCardTextSize textSize;
   final String bookTitle;
   final String author;
   final ReaderNote note;
   final bool includeNote;
   final bool includeChapter;
+
+  bool get _hasInnerStationeryFrame =>
+      template == QuoteCardTemplate.xuanPaper ||
+      template == QuoteCardTemplate.sageLeaf ||
+      template == QuoteCardTemplate.midnightInk;
 
   @override
   Widget build(BuildContext context) {
@@ -361,6 +440,7 @@ class _QuoteCardCanvas extends StatelessWidget {
     final showSeparateNote = includeNote && note.hasQuote && note.hasContent;
 
     return AnimatedContainer(
+      key: ValueKey<String>('quote-card-canvas-${template.name}'),
       duration: AppMotion.normal,
       decoration: BoxDecoration(
         color: palette.bg,
@@ -369,20 +449,23 @@ class _QuoteCardCanvas extends StatelessWidget {
         border: Border.all(color: palette.border, width: 1.2),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 16,
+            color: palette.shadow.withValues(alpha: palette.shadowAlpha),
+            blurRadius: 18,
             offset: const Offset(0, 6),
           ),
         ],
       ),
-      padding: const EdgeInsets.all(22),
+      padding: EdgeInsets.all(_hasInnerStationeryFrame ? 18 : 22),
       child: Container(
-        padding: template == QuoteCardTemplate.xuanPaper
-            ? const EdgeInsets.all(14)
+        padding: _hasInnerStationeryFrame
+            ? const EdgeInsets.all(15)
             : EdgeInsets.zero,
-        decoration: template == QuoteCardTemplate.xuanPaper
+        decoration: _hasInnerStationeryFrame
             ? BoxDecoration(
-                border: Border.all(color: palette.border, width: 0.7),
+                border: Border.all(
+                  color: palette.border.withValues(alpha: 0.85),
+                  width: 0.75,
+                ),
                 borderRadius: BorderRadius.circular(AppRadius.sm),
               )
             : null,
@@ -390,6 +473,11 @@ class _QuoteCardCanvas extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            _LiteraryHairlineRule(
+              color: palette.accent.withValues(alpha: 0.28),
+              edgeColor: palette.border.withValues(alpha: 0.55),
+            ),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Text(
@@ -410,6 +498,10 @@ class _QuoteCardCanvas extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: palette.accent.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: palette.accent.withValues(alpha: 0.22),
+                      width: 0.6,
+                    ),
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                   ),
                   child: Text(
@@ -437,12 +529,13 @@ class _QuoteCardCanvas extends StatelessWidget {
                   : null,
               child: Text(
                 mainQuote,
+                key: const ValueKey<String>('quote-card-main-text'),
                 style: TextStyle(
                   fontFamily: 'SourceHanSerifSC',
                   color: palette.text,
-                  fontSize: 16,
-                  height: 1.75,
-                  letterSpacing: 0.3,
+                  fontSize: textSize.quoteFontSize,
+                  height: textSize.quoteLineHeight,
+                  letterSpacing: 0.35,
                 ),
               ),
             ),
@@ -453,20 +546,28 @@ class _QuoteCardCanvas extends StatelessWidget {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: palette.noteBg,
+                  border: Border.all(
+                    color: palette.border.withValues(alpha: 0.65),
+                    width: 0.7,
+                  ),
                   borderRadius: BorderRadius.circular(AppRadius.sm),
                 ),
                 child: Text(
                   note.content,
                   style: TextStyle(
                     color: palette.text.withValues(alpha: 0.9),
-                    fontSize: 13.5,
-                    height: 1.6,
+                    fontSize: textSize.noteFontSize,
+                    height: 1.62,
                   ),
                 ),
               ),
             ],
             const SizedBox(height: 18),
-            Divider(height: 1, color: palette.border),
+            _LiteraryHairlineRule(
+              color: palette.accent.withValues(alpha: 0.26),
+              edgeColor: palette.border,
+              showOrnament: true,
+            ),
             const SizedBox(height: 12),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -483,6 +584,7 @@ class _QuoteCardCanvas extends StatelessWidget {
                           color: palette.text,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
+                          letterSpacing: 0.15,
                         ),
                       ),
                       if (author.trim().isNotEmpty ||
@@ -512,7 +614,7 @@ class _QuoteCardCanvas extends StatelessWidget {
                     color: palette.accent.withValues(alpha: 0.78),
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.8,
+                    letterSpacing: 0.9,
                   ),
                 ),
               ],
@@ -531,28 +633,74 @@ class _QuoteCardCanvas extends StatelessWidget {
     Color accent,
     Color border,
     Color noteBg,
+    Color shadow,
+    double shadowAlpha,
   })
   _cardPalette() {
     switch (template) {
       case QuoteCardTemplate.xuanPaper:
         return (
           bg: const Color(0xFFFAF6EE),
-          gradient: null,
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFFDF9F1), Color(0xFFF6EFE3)],
+          ),
           text: const Color(0xFF3A2E25),
           secondary: const Color(0xFF7D7064),
           accent: const Color(0xFFB3543A),
           border: const Color(0xFFE5DAC8),
           noteBg: const Color(0xFFF1E9DC),
+          shadow: const Color(0xFF3A2E25),
+          shadowAlpha: 0.10,
+        );
+      case QuoteCardTemplate.sageLeaf:
+        return (
+          bg: const Color(0xFFE7EFE4),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFEDF4EA), Color(0xFFE0ECDC)],
+          ),
+          text: const Color(0xFF202E23),
+          secondary: const Color(0xFF516254),
+          accent: const Color(0xFF2F6F4E),
+          border: const Color(0xFFC2D4BC),
+          noteBg: const Color(0xFFD7E5D2),
+          shadow: const Color(0xFF202E23),
+          shadowAlpha: 0.11,
         );
       case QuoteCardTemplate.inkNight:
         return (
           bg: const Color(0xFF1A1816),
-          gradient: null,
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF201D1A), Color(0xFF161412)],
+          ),
           text: const Color(0xFFEBE3D8),
           secondary: const Color(0xFF9C9187),
           accent: const Color(0xFFE3A869),
           border: const Color(0xFF36302B),
           noteBg: const Color(0xFF25221F),
+          shadow: Colors.black,
+          shadowAlpha: 0.28,
+        );
+      case QuoteCardTemplate.midnightInk:
+        return (
+          bg: const Color(0xFF121923),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF182436), Color(0xFF0F1620)],
+          ),
+          text: const Color(0xFFDCE5F0),
+          secondary: const Color(0xFF8E9EB3),
+          accent: const Color(0xFF6FA8DC),
+          border: const Color(0xFF2A3B52),
+          noteBg: const Color(0xFF1B2738),
+          shadow: Colors.black,
+          shadowAlpha: 0.32,
         );
       case QuoteCardTemplate.minimalWhite:
         return (
@@ -563,6 +711,8 @@ class _QuoteCardCanvas extends StatelessWidget {
           accent: const Color(0xFFB3543A),
           border: const Color(0xFFEAE5DE),
           noteBg: const Color(0xFFF6F3EF),
+          shadow: const Color(0xFF24211E),
+          shadowAlpha: 0.08,
         );
       case QuoteCardTemplate.tintedGradient:
         final tint = note.color.swatchColor(false);
@@ -581,7 +731,84 @@ class _QuoteCardCanvas extends StatelessWidget {
           accent: tint,
           border: tint.withValues(alpha: 0.3),
           noteBg: Colors.white.withValues(alpha: 0.72),
+          shadow: const Color(0xFF2F261F),
+          shadowAlpha: 0.09,
         );
     }
+  }
+}
+
+/// Delicate editorial horizontal hairline rule used at the top and footer of
+/// quote cards for book-plate refinement.
+class _LiteraryHairlineRule extends StatelessWidget {
+  const _LiteraryHairlineRule({
+    required this.color,
+    required this.edgeColor,
+    this.showOrnament = false,
+  });
+
+  final Color color;
+  final Color edgeColor;
+  final bool showOrnament;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!showOrnament) {
+      return SizedBox(
+        height: 0.8,
+        width: double.infinity,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [color, edgeColor, edgeColor.withValues(alpha: 0.0)],
+              stops: const [0.0, 0.45, 1.0],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 0.8,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [edgeColor.withValues(alpha: 0.35), edgeColor],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Transform.rotate(
+            angle: 0.78539816339, // 45 degrees -> refined literary diamond.
+            child: Container(
+              width: 4,
+              height: 4,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(0.8),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: SizedBox(
+            height: 0.8,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [edgeColor, edgeColor.withValues(alpha: 0.35)],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

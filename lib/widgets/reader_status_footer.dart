@@ -4,15 +4,18 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../services/reader_ergonomics_service.dart';
+import '../theme/app_motion.dart';
 import '../theme/app_overlay_theme.dart';
 import '../theme/app_theme.dart';
 
 /// Whisper-quiet bottom micro-HUD rendered during immersive reading.
 ///
-/// Displays subtle chapter/page progress on the left and a minute-aligned
-/// `HH:mm` clock plus custom-painted mini battery indicator on the right,
-/// respecting horizontal safe areas, tabular numerals, all 4 reader themes,
-/// and 1.0x/1.5x text scale without overflow.
+/// Displays subtle chapter/page progress on the left, a minute-aligned `HH:mm`
+/// clock plus custom-painted mini battery indicator on the right, and an
+/// optional ultra-delicate `1.5dp` translucent accent reading-progress hairline
+/// along the very bottom edge, respecting horizontal safe areas, tabular
+/// numerals, all 6 concrete reader themes, and 1.0x/1.5x text scale without
+/// overflow.
 class ReaderStatusFooter extends StatefulWidget {
   const ReaderStatusFooter({
     super.key,
@@ -20,6 +23,7 @@ class ReaderStatusFooter extends StatefulWidget {
     this.progressText,
     this.chapterTitle,
     this.progressFraction,
+    this.bookProgressFraction,
     this.currentPage,
     this.totalPages,
     this.batteryLevel,
@@ -38,6 +42,10 @@ class ReaderStatusFooter extends StatefulWidget {
   final String? progressText;
   final String? chapterTitle;
   final double? progressFraction;
+
+  /// Optional overall book progress (`0.0..1.0`). When provided, paints an
+  /// ultra-delicate `1.5dp` translucent accent hairline along the bottom edge.
+  final double? bookProgressFraction;
   final int? currentPage;
   final int? totalPages;
 
@@ -186,9 +194,10 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter> {
   Widget build(BuildContext context) {
     final colors = widget.colors;
     final isDark = AppOverlayTheme.isDark(colors);
-    final isBlack = colors.background.toARGB32() == 0xFF000000;
+    final isBlack = colors.background.computeLuminance() < 0.01;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     // Calibrated subtle ink that stays quiet at 10.5sp while retaining >= 4.5:1
-    // WCAG AA readability on all 4 themes and preventing OLED bloom.
+    // WCAG AA readability across all 6 themes and preventing OLED bloom.
     final inkAlpha = isBlack ? 0.82 : (isDark ? 0.86 : 0.92);
     final inkColor = colors.secondary.withValues(alpha: inkAlpha);
 
@@ -216,12 +225,17 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter> {
     final batteryColor = lowBattery
         ? AppOverlayTheme.danger(colors).withValues(alpha: 0.92)
         : inkColor;
+    final rawBookFraction = widget.bookProgressFraction;
+    final double? hairlineFraction =
+        rawBookFraction != null && rawBookFraction.isFinite
+        ? rawBookFraction.clamp(0.0, 1.0).toDouble()
+        : null;
 
     final labelStyle = TextStyle(
       fontSize: 10.5,
-      height: 1.15,
+      height: 1.18,
       fontWeight: FontWeight.w500,
-      letterSpacing: 0.1,
+      letterSpacing: 0.12,
       color: inkColor,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
@@ -229,67 +243,114 @@ class _ReaderStatusFooterState extends State<ReaderStatusFooter> {
     return IgnorePointer(
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 22),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(leftPad, 2, rightPad, 2),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Text(
-                  leftLabel,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: labelStyle,
-                ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                leftPad,
+                2.5,
+                rightPad,
+                hairlineFraction != null ? 2.5 : 3.0,
               ),
-              const SizedBox(width: 10),
-              Flexible(
-                flex: 0,
-                child: Semantics(
-                  label: effectiveBattery != null
-                      ? '时间 $timeLabel，电量 $effectiveBattery%${effectiveCharging ? '，充电中' : ''}'
-                      : '时间 $timeLabel',
-                  excludeSemantics: true,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Text(
-                        timeLabel,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: labelStyle,
-                      ),
-                      if (effectiveBattery != null) ...[
-                        const SizedBox(width: 7),
-                        SizedBox(
-                          width: 19,
-                          height: 10,
-                          child: CustomPaint(
-                            painter: _MiniBatteryPainter(
-                              level: effectiveBattery,
-                              charging: effectiveCharging,
-                              strokeColor: batteryColor,
-                              fillColor: batteryColor,
-                              boltColor: inkColor,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      leftLabel,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    flex: 0,
+                    child: Semantics(
+                      label: effectiveBattery != null
+                          ? '时间 $timeLabel，电量 $effectiveBattery%${effectiveCharging ? '，充电中' : ''}'
+                          : '时间 $timeLabel',
+                      excludeSemantics: true,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            timeLabel,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: labelStyle,
+                          ),
+                          if (effectiveBattery != null) ...[
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 19,
+                              height: 10,
+                              child: CustomPaint(
+                                painter: _MiniBatteryPainter(
+                                  level: effectiveBattery,
+                                  charging: effectiveCharging,
+                                  strokeColor: batteryColor,
+                                  fillColor: batteryColor,
+                                  boltColor: inkColor,
+                                ),
+                              ),
                             ),
+                            const SizedBox(width: 4.5),
+                            Text(
+                              '$effectiveBattery%',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: labelStyle.copyWith(color: batteryColor),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (hairlineFraction != null)
+              Padding(
+                padding: EdgeInsets.fromLTRB(leftPad, 0, rightPad, 1.0),
+                child: SizedBox(
+                  key: const ValueKey<String>(
+                    'reader-status-footer-progress-hairline',
+                  ),
+                  height: 1.5,
+                  width: double.infinity,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.border.withValues(
+                        alpha: isBlack ? 0.28 : (isDark ? 0.30 : 0.42),
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: AnimatedFractionallySizedBox(
+                        duration: reduced ? Duration.zero : AppMotion.control,
+                        curve: AppMotion.controlCurve,
+                        widthFactor: hairlineFraction,
+                        heightFactor: 1.0,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.accent.withValues(
+                              alpha: isBlack ? 0.56 : (isDark ? 0.50 : 0.46),
+                            ),
+                            borderRadius: BorderRadius.circular(999),
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '$effectiveBattery%',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: labelStyle.copyWith(color: batteryColor),
-                        ),
-                      ],
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );

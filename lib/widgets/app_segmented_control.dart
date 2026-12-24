@@ -126,32 +126,79 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>>
     final colors = widget.colors;
     final dark = AppOverlayTheme.isDark(colors);
     final oledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !dark && colors.background.computeLuminance() < 0.90;
     final selectedIndex = _resolveIndex();
     final count = widget.options.length;
     final isAccent = widget.variant == AppSegmentedVariant.accent;
 
     final trackColor = oledBlack
-        ? const Color(0xFF171514)
-        : Color.alphaBlend(
-            colors.text.withValues(alpha: dark ? 0.10 : 0.055),
+        ? Color.alphaBlend(
+            colors.text.withValues(alpha: 0.055),
             colors.headerBg,
-          );
+          )
+        : (dark
+              ? Color.alphaBlend(
+                  Colors.black.withValues(alpha: 0.22),
+                  colors.headerBg,
+                )
+              : Color.alphaBlend(
+                  colors.text.withValues(
+                    alpha: isChromaticLight ? 0.075 : 0.055,
+                  ),
+                  colors.headerBg,
+                ));
+    final trackBorderColor = oledBlack
+        ? Color.lerp(colors.border, colors.text, 0.14)!
+        : (dark
+              ? colors.border.withValues(alpha: 0.88)
+              : (isChromaticLight
+                    ? Color.alphaBlend(
+                        colors.text.withValues(alpha: 0.06),
+                        colors.border,
+                      )
+                    : colors.border.withValues(alpha: 0.85)));
     final thumbColor = isAccent
         ? colors.accent
         : (oledBlack
-              ? const Color(0xFF2B2724)
+              ? Color.alphaBlend(
+                  colors.text.withValues(alpha: 0.16),
+                  colors.headerBg,
+                )
               : (dark
                     ? Color.alphaBlend(
-                        Colors.white.withValues(alpha: 0.13),
+                        colors.text.withValues(alpha: 0.14),
                         colors.headerBg,
                       )
-                    : Color.alphaBlend(
-                        Colors.white.withValues(alpha: 0.88),
-                        colors.headerBg,
-                      )));
-    final activeFg = isAccent
-        ? (dark ? colors.background : Colors.white)
-        : colors.accent;
+                    : (isChromaticLight
+                          ? Color.alphaBlend(
+                              Colors.white.withValues(alpha: 0.66),
+                              colors.background,
+                            )
+                          : Color.alphaBlend(
+                              Colors.white.withValues(alpha: 0.88),
+                              colors.headerBg,
+                            ))));
+    final activeFg = isAccent ? AppOverlayTheme.onAccent(colors) : colors.accent;
+    final thumbBorderColor = isAccent
+        ? AppOverlayTheme.onAccent(colors).withValues(alpha: dark ? 0.20 : 0.26)
+        : (oledBlack
+              ? Color.lerp(colors.border, colors.text, 0.24)!
+              : (dark
+                    ? Color.lerp(colors.border, colors.text, 0.20)!
+                    : (isChromaticLight
+                          ? Color.alphaBlend(
+                              colors.accent.withValues(alpha: 0.24),
+                              colors.border,
+                            )
+                          : colors.accent.withValues(alpha: 0.24))));
+    final thumbShadowColor = isAccent
+        ? colors.accent.withValues(alpha: dark ? 0.34 : 0.26)
+        : (dark
+              ? Colors.black.withValues(alpha: oledBlack ? 0.44 : 0.34)
+              : colors.text.withValues(
+                  alpha: isChromaticLight ? 0.11 : 0.08,
+                ));
     final inactiveFg = isAccent ? colors.text : colors.secondary;
     final outerRadius = isAccent ? AppRadius.md : AppRadius.lg - 2;
     final innerRadius = outerRadius - 3;
@@ -192,7 +239,7 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>>
                 color: trackColor,
                 borderRadius: BorderRadius.circular(outerRadius),
                 border: Border.all(
-                  color: colors.border.withValues(alpha: dark ? 0.75 : 0.85),
+                  color: trackBorderColor,
                   width: 0.85,
                 ),
               ),
@@ -230,26 +277,12 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>>
                                 color: thumbColor,
                                 borderRadius: BorderRadius.circular(innerRadius),
                                 border: Border.all(
-                                  color: isAccent
-                                      ? Colors.white.withValues(
-                                          alpha: dark ? 0.18 : 0.22,
-                                        )
-                                      : (oledBlack
-                                            ? Colors.white.withValues(alpha: 0.16)
-                                            : (dark
-                                                  ? Colors.white.withValues(alpha: 0.12)
-                                                  : colors.accent.withValues(alpha: 0.24))),
+                                  color: thumbBorderColor,
                                   width: 0.85,
                                 ),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: isAccent
-                                        ? colors.accent.withValues(
-                                            alpha: dark ? 0.36 : 0.28,
-                                          )
-                                        : Colors.black.withValues(
-                                            alpha: dark ? 0.34 : 0.09,
-                                          ),
+                                    color: thumbShadowColor,
                                     blurRadius: isAccent ? 12 : 10,
                                     offset: Offset(0, isAccent ? 4 : 2.5),
                                   ),

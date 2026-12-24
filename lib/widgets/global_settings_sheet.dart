@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -38,6 +39,10 @@ class GlobalSettingsSheet extends StatelessWidget {
   final int? readingStreakDays;
   final int? totalReadingMinutes;
 
+  /// Optional 7-day daily reading minutes series (oldest → today) rendered as
+  /// serene vertical micro-bars inside the 阅读时光 card.
+  final List<int>? last7DaysMinutes;
+
   const GlobalSettingsSheet({
     super.key,
     required this.settings,
@@ -57,11 +62,18 @@ class GlobalSettingsSheet extends StatelessWidget {
     this.todayReadingMinutes,
     this.readingStreakDays,
     this.totalReadingMinutes,
+    this.last7DaysMinutes,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = AppOverlayTheme.isDark(colors);
+    final isOledBlack = colors.background.computeLuminance() < 0.01;
+    final drawerEdgeBorder = isOledBlack
+        ? Color.lerp(colors.border, colors.text, 0.22)!
+        : (isDark
+              ? Color.lerp(colors.border, colors.text, 0.14)!
+              : colors.border.withValues(alpha: 0.72));
     return Material(
       color: colors.headerBg,
       surfaceTintColor: Colors.transparent,
@@ -69,11 +81,7 @@ class GlobalSettingsSheet extends StatelessWidget {
         borderRadius: const BorderRadius.horizontal(
           right: Radius.circular(AppRadius.pill),
         ),
-        side: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.10)
-              : colors.border.withValues(alpha: 0.45),
-        ),
+        side: BorderSide(color: drawerEdgeBorder, width: 0.9),
       ),
       clipBehavior: Clip.antiAlias,
       // The trailing gap lives on the scroll view instead of the panel, so the
@@ -134,6 +142,7 @@ class GlobalSettingsSheet extends StatelessWidget {
                           todayMinutes: todayReadingMinutes ?? 0,
                           streakDays: readingStreakDays ?? 0,
                           totalMinutes: totalReadingMinutes ?? 0,
+                          last7DaysMinutes: last7DaysMinutes,
                         ),
                         const SizedBox(height: AppSpacing.xl),
 
@@ -423,20 +432,41 @@ class GlobalSettingsSheet extends StatelessWidget {
   Widget _groupedSurface({
     required bool isDark,
     required List<Widget> children,
-  }) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: Color.alphaBlend(
-        colors.text.withValues(alpha: isDark ? 0.04 : 0.025),
-        colors.headerBg,
+  }) {
+    final isOledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !isDark && colors.background.computeLuminance() < 0.90;
+    final surface = isChromaticLight
+        ? Color.alphaBlend(
+            Colors.white.withValues(alpha: 0.34),
+            colors.background,
+          )
+        : Color.alphaBlend(
+            colors.text.withValues(
+              alpha: isOledBlack ? 0.055 : (isDark ? 0.045 : 0.025),
+            ),
+            colors.headerBg,
+          );
+    final border = isOledBlack
+        ? Color.lerp(colors.border, colors.text, 0.16)!
+        : (isChromaticLight
+              ? Color.alphaBlend(
+                  colors.text.withValues(alpha: 0.06),
+                  colors.border,
+                )
+              : colors.border.withValues(alpha: 0.82));
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: border, width: 0.9),
       ),
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      border: Border.all(color: colors.border.withValues(alpha: 0.8)),
-    ),
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: Column(mainAxisSize: MainAxisSize.min, children: children),
-    ),
-  );
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    );
+  }
 }
 
 class _ReadingTimeSummaryCard extends StatelessWidget {
@@ -445,35 +475,88 @@ class _ReadingTimeSummaryCard extends StatelessWidget {
     required this.todayMinutes,
     required this.streakDays,
     required this.totalMinutes,
+    this.last7DaysMinutes,
   });
 
   final ReaderThemeColors colors;
   final int todayMinutes;
   final int streakDays;
   final int totalMinutes;
+  final List<int>? last7DaysMinutes;
+
+  static const List<String> _dayAxisLabels = <String>[
+    '6',
+    '5',
+    '4',
+    '3',
+    '2',
+    '昨',
+    '今',
+  ];
+
+  static const List<String> _dayFullLabels = <String>[
+    '6 天前',
+    '5 天前',
+    '4 天前',
+    '3 天前',
+    '2 天前',
+    '昨天',
+    '今日',
+  ];
+
+  List<int>? _normalizedSeries() {
+    final raw = last7DaysMinutes;
+    if (raw == null) return null;
+    final safe = raw.map((v) => v < 0 ? 0 : v).toList(growable: false);
+    if (safe.length == 7) return safe;
+    if (safe.length > 7) return safe.sublist(safe.length - 7);
+    return <int>[...List<int>.filled(7 - safe.length, 0), ...safe];
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = AppOverlayTheme.isDark(colors);
+    final isOledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !isDark && colors.background.computeLuminance() < 0.90;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     final safeToday = todayMinutes < 0 ? 0 : todayMinutes;
     final safeStreak = streakDays < 0 ? 0 : streakDays;
     final safeTotal = totalMinutes < 0 ? 0 : totalMinutes;
-    final hasAny = safeToday > 0 || safeStreak > 0 || safeTotal > 0;
+    final series = _normalizedSeries();
+    final hasSeriesActivity = series != null && series.any((m) => m > 0);
+    final hasAny =
+        safeToday > 0 || safeStreak > 0 || safeTotal > 0 || hasSeriesActivity;
 
-    final cardFill = Color.alphaBlend(
-      colors.accent.withValues(alpha: isDark ? 0.10 : 0.055),
-      colors.headerBg,
-    );
+    final cardFill = isChromaticLight
+        ? Color.alphaBlend(
+            colors.accent.withValues(alpha: 0.075),
+            Color.alphaBlend(
+              Colors.white.withValues(alpha: 0.32),
+              colors.background,
+            ),
+          )
+        : Color.alphaBlend(
+            colors.accent.withValues(
+              alpha: isOledBlack ? 0.12 : (isDark ? 0.105 : 0.055),
+            ),
+            colors.headerBg,
+          );
+    final cardBorder = isOledBlack
+        ? Color.lerp(
+            colors.accent.withValues(alpha: 0.30),
+            colors.text.withValues(alpha: 0.18),
+            0.35,
+          )!
+        : colors.accent.withValues(alpha: isDark ? 0.26 : 0.20);
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       decoration: BoxDecoration(
         color: cardFill,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(
-          color: colors.accent.withValues(alpha: isDark ? 0.24 : 0.18),
-        ),
+        border: Border.all(color: cardBorder, width: 0.9),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -531,6 +614,181 @@ class _ReadingTimeSummaryCard extends StatelessWidget {
                 _metric('累计', _formatReadingDuration(safeTotal)),
               ],
             ),
+          if (series != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            Divider(
+              height: 1,
+              color: colors.border.withValues(alpha: isDark ? 0.65 : 0.72),
+            ),
+            const SizedBox(height: AppSpacing.sm + 2),
+            _build7DayRhythm(
+              series: series,
+              isDark: isDark,
+              reduced: reduced,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _build7DayRhythm({
+    required List<int> series,
+    required bool isDark,
+    required bool reduced,
+  }) {
+    final peak = series.fold<int>(0, math.max);
+    final hasData = peak > 0;
+    final accessibleSummary = hasData
+        ? '近 7 天阅读节律，今日 ${series.last} 分钟，单日最高 $peak 分钟'
+        : '近 7 天暂无阅读记录';
+
+    return Semantics(
+      key: const ValueKey<String>('reading-rhythm-7day-chart'),
+      label: accessibleSummary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '近 7 天节律',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: colors.secondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 0,
+                child: Text(
+                  hasData ? '峰值 ${_formatReadingDuration(peak)}' : '近 7 天暂无记录',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: hasData ? colors.accent : colors.secondary,
+                    fontWeight: hasData ? FontWeight.w600 : FontWeight.w400,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 44,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < 7; i++)
+                  Expanded(
+                    child: _buildMicroBar(
+                      index: i,
+                      minutes: series[i],
+                      peak: peak,
+                      isDark: isDark,
+                      reduced: reduced,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              for (var i = 0; i < 7; i++)
+                Expanded(
+                  child: Text(
+                    _dayAxisLabels[i],
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.fade,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      height: 1.1,
+                      fontWeight: i == 6 ? FontWeight.w700 : FontWeight.w500,
+                      color: i == 6 ? colors.accent : colors.secondary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMicroBar({
+    required int index,
+    required int minutes,
+    required int peak,
+    required bool isDark,
+    required bool reduced,
+  }) {
+    final isToday = index == 6;
+    final isTallest = peak > 0 && minutes == peak;
+    final double barHeight = (peak <= 0 || minutes <= 0)
+        ? 3.5
+        : (7.0 + (minutes / peak) * 28.0);
+    final Color barColor;
+    if (peak <= 0 || minutes <= 0) {
+      barColor = colors.border.withValues(alpha: isDark ? 0.65 : 0.88);
+    } else if (isToday) {
+      barColor = colors.accent;
+    } else if (isTallest) {
+      barColor = colors.accent.withValues(alpha: isDark ? 0.78 : 0.72);
+    } else {
+      barColor = colors.accent.withValues(alpha: isDark ? 0.42 : 0.34);
+    }
+
+    return Tooltip(
+      message: '${_dayFullLabels[index]}：$minutes 分钟',
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.end,
+        mainAxisSize: MainAxisSize.max,
+        children: [
+          if (isTallest && !isToday) ...[
+            Container(
+              width: 3.5,
+              height: 3.5,
+              decoration: BoxDecoration(
+                color: colors.accent,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(height: 3),
+          ],
+          AnimatedContainer(
+            key: ValueKey<String>('reading-rhythm-bar-$index'),
+            duration: reduced ? Duration.zero : AppMotion.control,
+            curve: AppMotion.controlCurve,
+            width: isToday ? 11 : 9,
+            height: barHeight,
+            decoration: BoxDecoration(
+              color: barColor,
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: isToday && minutes > 0
+                  ? [
+                      BoxShadow(
+                        color: colors.accent.withValues(
+                          alpha: isDark ? 0.34 : 0.22,
+                        ),
+                        blurRadius: 6,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : const <BoxShadow>[],
+            ),
+          ),
         ],
       ),
     );
@@ -656,6 +914,28 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
     final colors = widget.colors;
     final report = _report;
     final isDark = AppOverlayTheme.isDark(colors);
+    final isOledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !isDark && colors.background.computeLuminance() < 0.90;
+    final storageSurface = isChromaticLight
+        ? Color.alphaBlend(
+            Colors.white.withValues(alpha: 0.34),
+            colors.background,
+          )
+        : Color.alphaBlend(
+            colors.text.withValues(
+              alpha: isOledBlack ? 0.055 : (isDark ? 0.045 : 0.025),
+            ),
+            colors.headerBg,
+          );
+    final storageBorder = isOledBlack
+        ? Color.lerp(colors.border, colors.text, 0.16)!
+        : (isChromaticLight
+              ? Color.alphaBlend(
+                  colors.text.withValues(alpha: 0.06),
+                  colors.border,
+                )
+              : colors.border.withValues(alpha: 0.82));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -673,12 +953,9 @@ class _StorageUsageSectionState extends State<StorageUsageSection> {
           width: double.infinity,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Color.alphaBlend(
-              colors.text.withValues(alpha: isDark ? 0.04 : 0.025),
-              colors.headerBg,
-            ),
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: colors.border.withValues(alpha: 0.8)),
+            color: storageSurface,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: storageBorder, width: 0.9),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

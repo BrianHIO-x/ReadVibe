@@ -634,124 +634,290 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
     Color successColor,
   ) {
     final dark = AppOverlayTheme.isDark(colors);
-    return Semantics(
-      label: '已输入 ${_digits.length} 位，共 ${PrivateShelfLock.pinLength} 位',
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < PrivateShelfLock.pinLength; i++)
-            _PinSlotCapsule(
-              filled: i < _digits.length,
-              active: !_success && !_errorFlash && !_locked && i == _digits.length,
-              error: _errorFlash,
-              successProgress: _success
-                  ? ((_successWave.value * 1.45) - i * 0.09).clamp(0.0, 1.0)
-                  : 0.0,
-              accent: colors.accent,
-              danger: danger,
-              successColor: successColor,
-              borderColor: colors.border,
-              surfaceColor: Color.alphaBlend(
-                colors.text.withValues(alpha: dark ? 0.06 : 0.03),
-                colors.headerBg,
-              ),
-            ),
-        ],
-      ),
+    final oledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !dark && colors.background.computeLuminance() < 0.90;
+    final slotSurface = oledBlack
+        ? Color.alphaBlend(
+            colors.text.withValues(alpha: 0.075),
+            colors.headerBg,
+          )
+        : (dark
+              ? Color.alphaBlend(
+                  colors.text.withValues(alpha: 0.065),
+                  colors.headerBg,
+                )
+              : (isChromaticLight
+                    ? Color.alphaBlend(
+                        Colors.white.withValues(alpha: 0.42),
+                        colors.background,
+                      )
+                    : Color.alphaBlend(
+                        colors.text.withValues(alpha: 0.03),
+                        colors.headerBg,
+                      )));
+    final slotBorder = oledBlack
+        ? Color.lerp(colors.border, colors.text, 0.20)!
+        : (dark
+              ? Color.lerp(colors.border, colors.text, 0.12)!
+              : (isChromaticLight
+                    ? Color.alphaBlend(
+                        colors.text.withValues(alpha: 0.08),
+                        colors.border,
+                      )
+                    : colors.border));
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 280.0;
+        final slotMargin = maxW < 252 ? 3.5 : 5.0;
+        final slotWidth =
+            ((maxW - slotMargin * 2 * PrivateShelfLock.pinLength) /
+                    PrivateShelfLock.pinLength)
+                .clamp(28.0, 36.0);
+        final slotHeight = (slotWidth * 1.18).clamp(36.0, 42.0);
+        return Semantics(
+          label: '已输入 ${_digits.length} 位，共 ${PrivateShelfLock.pinLength} 位',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < PrivateShelfLock.pinLength; i++)
+                _PinSlotCapsule(
+                  width: slotWidth,
+                  height: slotHeight,
+                  horizontalMargin: slotMargin,
+                  filled: i < _digits.length,
+                  active:
+                      !_success && !_errorFlash && !_locked && i == _digits.length,
+                  error: _errorFlash,
+                  successProgress: _success
+                      ? ((_successWave.value * 1.45) - i * 0.09).clamp(0.0, 1.0)
+                      : 0.0,
+                  accent: colors.accent,
+                  danger: danger,
+                  successColor: successColor,
+                  borderColor: slotBorder,
+                  surfaceColor: slotSurface,
+                  isDark: dark,
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Widget _buildKeypad(ReaderThemeColors colors) {
     final enabled = !_effectiveBusy && !_locked;
     final biometric = widget.biometric;
-    Widget key({required Widget child, String? label, VoidCallback? onTap}) {
-      return Semantics(
-        button: true,
-        label: label,
-        child: PressableScale(
-          enabled: onTap != null,
-          pressedScale: 0.90,
-          pressedOpacity: 0.78,
-          child: SizedBox(
-            width: 76,
-            height: 60,
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                overlayColor: WidgetStateProperty.resolveWith(
-                  (states) => states.contains(WidgetState.pressed)
-                      ? colors.accent.withValues(alpha: 0.12)
-                      : Colors.transparent,
-                ),
-                onTap: onTap,
-                child: Center(child: child),
-              ),
-            ),
-          ),
-        ),
+    final dark = AppOverlayTheme.isDark(colors);
+    final oledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight =
+        !dark && colors.background.computeLuminance() < 0.90;
+    final isPureWhite = colors.background.computeLuminance() > 0.98;
+
+    final Color keycapFill;
+    final Color keycapRim;
+    final Color keycapShadow;
+    final double keycapShadowAlpha;
+    if (oledBlack) {
+      keycapFill = Color.alphaBlend(
+        colors.text.withValues(alpha: 0.085),
+        colors.headerBg,
       );
+      keycapRim = Color.lerp(colors.border, colors.text, 0.22)!;
+      keycapShadow = Colors.black;
+      keycapShadowAlpha = 0.42;
+    } else if (dark) {
+      keycapFill = Color.alphaBlend(
+        colors.text.withValues(alpha: 0.075),
+        colors.headerBg,
+      );
+      keycapRim = Color.lerp(colors.border, colors.text, 0.16)!;
+      keycapShadow = Colors.black;
+      keycapShadowAlpha = 0.28;
+    } else if (isChromaticLight) {
+      keycapFill = Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.50),
+        colors.background,
+      );
+      keycapRim = Color.alphaBlend(
+        colors.text.withValues(alpha: 0.09),
+        colors.border,
+      );
+      keycapShadow = colors.text;
+      keycapShadowAlpha = 0.075;
+    } else if (isPureWhite) {
+      keycapFill = Color.alphaBlend(
+        colors.text.withValues(alpha: 0.03),
+        colors.headerBg,
+      );
+      keycapRim = colors.border.withValues(alpha: 0.88);
+      keycapShadow = colors.text;
+      keycapShadowAlpha = 0.055;
+    } else {
+      keycapFill = Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.68),
+        colors.headerBg,
+      );
+      keycapRim = colors.border.withValues(alpha: 0.92);
+      keycapShadow = colors.text;
+      keycapShadowAlpha = 0.065;
     }
 
-    Widget digit(int value) => key(
-      label: '$value',
-      onTap: enabled ? () => _press(value) : null,
-      child: Text(
-        '$value',
-        style: TextStyle(
-          fontSize: 26,
-          fontWeight: FontWeight.w500,
-          color: enabled ? colors.text : colors.secondary,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final mq = MediaQuery.of(context);
+        final maxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 280.0;
+        final gapX = maxW >= 256 ? 16.0 : 10.0;
+        final keyWidth = ((maxW - gapX * 2) / 3).clamp(58.0, 76.0);
+        final isShortViewport = mq.size.height < 660;
+        final scaledDigit = mq.textScaler.scale(24.0);
+        final keyHeight = math.max(
+          isShortViewport ? 50.0 : 56.0,
+          (scaledDigit + 18.0).clamp(50.0, 64.0),
+        );
+        final rowPadV = isShortViewport ? 3.0 : 4.5;
+        final keyRadius = BorderRadius.circular(keyHeight / 2);
 
-    Widget row(List<Widget> keys) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < keys.length; i++) ...[
-            if (i > 0) const SizedBox(width: 20),
-            keys[i],
-          ],
-        ],
-      ),
-    );
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        row([digit(1), digit(2), digit(3)]),
-        row([digit(4), digit(5), digit(6)]),
-        row([digit(7), digit(8), digit(9)]),
-        row([
-          biometric == null
-              ? const SizedBox(width: 76, height: 60)
-              : key(
-                  label: '使用${biometric.label}验证',
-                  onTap: _effectiveBusy ? null : _useBiometric,
-                  child: Icon(
-                    biometricIcon(biometric),
-                    size: 28,
-                    color: colors.accent,
+        Widget key({
+          required Widget child,
+          String? label,
+          VoidCallback? onTap,
+          bool elevatedCap = false,
+        }) {
+          final shape = RoundedRectangleBorder(
+            borderRadius: keyRadius,
+            side: elevatedCap
+                ? BorderSide(color: keycapRim, width: 0.85)
+                : BorderSide.none,
+          );
+          return Semantics(
+            button: true,
+            label: label,
+            child: PressableScale(
+              enabled: onTap != null,
+              pressedScale: 0.91,
+              pressedOpacity: 0.82,
+              child: DecoratedBox(
+                decoration: elevatedCap
+                    ? BoxDecoration(
+                        borderRadius: keyRadius,
+                        boxShadow: [
+                          BoxShadow(
+                            color: keycapShadow.withValues(
+                              alpha: keycapShadowAlpha,
+                            ),
+                            blurRadius: 7,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      )
+                    : const BoxDecoration(),
+                child: SizedBox(
+                  width: keyWidth,
+                  height: keyHeight,
+                  child: Material(
+                    color: elevatedCap ? keycapFill : Colors.transparent,
+                    shape: shape,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      customBorder: shape,
+                      overlayColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.pressed)
+                            ? colors.accent.withValues(
+                                alpha: dark ? 0.18 : 0.12,
+                              )
+                            : Colors.transparent,
+                      ),
+                      onTap: onTap,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: child,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-          digit(0),
-          key(
-            label: '删除',
-            onTap: enabled && _digits.isNotEmpty ? _backspace : null,
-            child: Icon(
-              Icons.backspace_outlined,
-              size: 24,
-              color: colors.secondary,
+              ),
+            ),
+          );
+        }
+
+        Widget digit(int value) => key(
+          label: '$value',
+          elevatedCap: true,
+          onTap: enabled ? () => _press(value) : null,
+          child: Text(
+            '$value',
+            style: TextStyle(
+              fontSize: 24,
+              height: 1.1,
+              fontWeight: FontWeight.w500,
+              color: enabled ? colors.text : colors.secondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-        ]),
-      ],
+        );
+
+        Widget row(List<Widget> keys) => Padding(
+          padding: EdgeInsets.symmetric(vertical: rowPadV),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < keys.length; i++) ...[
+                if (i > 0) SizedBox(width: gapX),
+                keys[i],
+              ],
+            ],
+          ),
+        );
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            row([digit(1), digit(2), digit(3)]),
+            row([digit(4), digit(5), digit(6)]),
+            row([digit(7), digit(8), digit(9)]),
+            row([
+              biometric == null
+                  ? SizedBox(width: keyWidth, height: keyHeight)
+                  : key(
+                      label: '使用${biometric.label}验证',
+                      onTap: _effectiveBusy ? null : _useBiometric,
+                      child: Icon(
+                        biometricIcon(biometric),
+                        size: 26,
+                        color: colors.accent,
+                      ),
+                    ),
+              digit(0),
+              key(
+                label: '删除',
+                onTap: enabled && _digits.isNotEmpty ? _backspace : null,
+                child: Icon(
+                  Icons.backspace_outlined,
+                  size: 23,
+                  color: enabled && _digits.isNotEmpty
+                      ? colors.text
+                      : colors.secondary.withValues(alpha: 0.55),
+                ),
+              ),
+            ]),
+          ],
+        );
+      },
     );
   }
 }
@@ -760,6 +926,9 @@ class _PrivateShelfPinPadState extends State<PrivateShelfPinPad>
 /// focus highlight, red error wash, and staggered green success wave fill.
 class _PinSlotCapsule extends StatefulWidget {
   const _PinSlotCapsule({
+    required this.width,
+    required this.height,
+    required this.horizontalMargin,
     required this.filled,
     required this.active,
     required this.error,
@@ -769,8 +938,12 @@ class _PinSlotCapsule extends StatefulWidget {
     required this.successColor,
     required this.borderColor,
     required this.surfaceColor,
+    required this.isDark,
   });
 
+  final double width;
+  final double height;
+  final double horizontalMargin;
   final bool filled;
   final bool active;
   final bool error;
@@ -780,6 +953,7 @@ class _PinSlotCapsule extends StatefulWidget {
   final Color successColor;
   final Color borderColor;
   final Color surfaceColor;
+  final bool isDark;
 
   @override
   State<_PinSlotCapsule> createState() => _PinSlotCapsuleState();
@@ -848,16 +1022,27 @@ class _PinSlotCapsuleState extends State<_PinSlotCapsule>
       child: AnimatedContainer(
         duration: AppMotion.quick,
         curve: AppMotion.controlCurve,
-        width: 34,
-        height: 40,
-        margin: const EdgeInsets.symmetric(horizontal: 5),
+        width: widget.width,
+        height: widget.height,
+        margin: EdgeInsets.symmetric(horizontal: widget.horizontalMargin),
         decoration: BoxDecoration(
           color: boxFill,
           borderRadius: BorderRadius.circular(11),
           border: Border.all(
             color: boxBorder,
-            width: widget.active || widget.error || s > 0.01 ? 1.6 : 1.1,
+            width: widget.active || widget.error || s > 0.01 ? 1.6 : 1.05,
           ),
+          boxShadow: widget.active
+              ? [
+                  BoxShadow(
+                    color: widget.accent.withValues(
+                      alpha: widget.isDark ? 0.24 : 0.16,
+                    ),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : const <BoxShadow>[],
         ),
         child: Center(
           child: AnimatedBuilder(
