@@ -216,13 +216,13 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
 
   void _toggleDayNightTheme() {
     HapticFeedback.selectionClick();
-    final base = _pendingSettingsApply ?? _settings;
-    final next = base.toggleDayNight(
+    if (_pendingSettingsApply != null) {
+      _flushPendingSettingsApply();
+    }
+    final next = _settings.toggleDayNight(
       systemBrightness: MediaQuery.platformBrightnessOf(context),
     );
     if (next == _settings) return;
-    _settingsApplyTimer?.cancel();
-    _pendingSettingsApply = null;
     _discardPageTurnSnapshot();
     _discardReversePageTurnSnapshot();
     _setReaderState(() => _settings = next);

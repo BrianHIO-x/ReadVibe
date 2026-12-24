@@ -482,6 +482,7 @@ Future<void> _unmountCleanly(WidgetTester tester) async {
     () => Future<void>.delayed(const Duration(milliseconds: 40)),
   );
   await tester.pump(const Duration(seconds: 3));
+  MotionService.resetForTesting();
   await tester.runAsync(
     () => Future<void>.delayed(const Duration(milliseconds: 40)),
   );
