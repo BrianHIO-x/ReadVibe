@@ -1,6 +1,7 @@
 package com.readvibe.app
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.view.WindowManager
 import androidx.core.view.ViewCompat
@@ -10,9 +11,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** System bars and physical cutouts are independent of the reader's page grid. */
+/** System bars, physical cutouts, and bedtime orientation locks independent of the page grid. */
 class ReaderWindowHandler(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "com.readvibe.app/reader_window")
+    private var orientationOverridden = false
 
     init {
         val window = activity.window
@@ -57,6 +59,14 @@ class ReaderWindowHandler(private val activity: Activity, messenger: BinaryMesse
                     }
                     result.success(null)
                 }
+                "setOrientationLock" -> {
+                    val mode = when (val args = call.arguments) {
+                        is String -> args
+                        else -> call.argument<String>("mode")
+                    }
+                    applyOrientationLock(mode)
+                    result.success(null)
+                }
                 "metrics" -> {
                     val insets = ViewCompat.getRootWindowInsets(window.decorView)
                     if (insets == null) {
@@ -76,5 +86,34 @@ class ReaderWindowHandler(private val activity: Activity, messenger: BinaryMesse
         }
     }
 
-    fun dispose() = channel.setMethodCallHandler(null)
+    private fun applyOrientationLock(mode: String?) {
+        if (activity.isDestroyed) return
+        val requested = when (mode) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        orientationOverridden = requested != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (activity.requestedOrientation != requested) {
+            try {
+                activity.requestedOrientation = requested
+            } catch (_: Throwable) {
+                // Ignore if the host window rejects orientation changes during teardown.
+            }
+        }
+    }
+
+    fun dispose() {
+        channel.setMethodCallHandler(null)
+        val shouldRestore = orientationOverridden ||
+            activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        orientationOverridden = false
+        if (shouldRestore && !activity.isDestroyed) {
+            try {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } catch (_: Throwable) {
+                // Activity may already be tearing down.
+            }
+        }
+    }
 }
