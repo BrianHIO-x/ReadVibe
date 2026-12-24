@@ -33,6 +33,7 @@ import '../widgets/app_sheet.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/book_search_sheet.dart';
+import '../widgets/pdf_page_grid_sheet.dart';
 import '../widgets/pdf_page_text_sheet.dart';
 import '../widgets/pressable_scale.dart';
 import '../widgets/reader_brightness_overlay.dart';
@@ -859,62 +860,20 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     }
   }
 
-  Future<void> _showPageJumpDialog() => _runWithPdfModal(() async {
+  Future<void> _showPageGridSheet() => _runWithPdfModal(() async {
+    final sourcePath = _sourcePath;
+    if (sourcePath == null || _pageCount <= 0) return;
     _autoHideTimer?.cancel();
-    final controller = TextEditingController(text: '${_currentPage + 1}');
-    String? errorText;
-    final page = await showAppDialog<int>(
+    final page = await showPdfPageGridSheet(
       context: context,
+      filePath: sourcePath,
+      pageCount: _pageCount,
+      currentPage: _currentPage,
+      bookmarks: _bookmarks,
+      renderer: _renderer,
       colors: _overlayColors,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          void trySubmit() {
-            final parsed = int.tryParse(controller.text.trim());
-            if (parsed == null || parsed < 1 || parsed > _pageCount) {
-              setDialogState(() => errorText = '请输入 1 至 $_pageCount 之间的页码');
-              return;
-            }
-            Navigator.of(dialogContext).pop(parsed - 1);
-          }
-
-          return AppDialog(
-            title: const Text('跳转页码'),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              inputFormatters: <TextInputFormatter>[
-                FilteringTextInputFormatter.digitsOnly,
-              ],
-              decoration: InputDecoration(
-                hintText: '1 - $_pageCount',
-                errorText: errorText,
-              ),
-              onChanged: (_) {
-                if (errorText != null) {
-                  setDialogState(() => errorText = null);
-                }
-              },
-              onSubmitted: (_) => trySubmit(),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('取消'),
-              ),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: controller,
-                builder: (_, value, _) => FilledButton(
-                  onPressed: value.text.trim().isEmpty ? null : trySubmit,
-                  child: const Text('跳转'),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
+      displayTheme: _displayTheme,
     );
-    controller.dispose();
     if (page != null && mounted) await _goToPage(page);
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
   });
@@ -3344,6 +3303,8 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                       icon: const Icon(Icons.more_vert, color: Colors.white),
                       onSelected: (value) {
                         switch (value) {
+                          case 'page-grid':
+                            unawaited(_showPageGridSheet());
                           case 'bookmarks':
                             unawaited(_showBookmarks());
                           case 'page-text':
@@ -3355,6 +3316,11 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                         }
                       },
                       entries: const [
+                        AppMenuEntry(
+                          value: 'page-grid',
+                          label: '页面总览',
+                          icon: Icons.grid_view_rounded,
+                        ),
                         AppMenuEntry(
                           value: 'bookmarks',
                           label: '书签与笔记',
@@ -3467,23 +3433,52 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                         ),
                       ),
                       const SizedBox(width: 6),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
+                      Tooltip(
+                        message: '页面总览',
+                        child: TextButton(
+                          key: const ValueKey<String>(
+                            'pdf_page_counter_button',
                           ),
-                          minimumSize: const Size(0, 36),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: _showPageJumpDialog,
-                        child: AnimatedRollingText(
-                          '${sliderPage + 1} / $_pageCount',
-                          numericValue: sliderPage + 1,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: const Size(0, 36),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.pill,
+                              ),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.16),
+                                width: 0.8,
+                              ),
+                            ),
+                          ),
+                          onPressed: _showPageGridSheet,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.grid_view_rounded,
+                                color: Colors.white70,
+                                size: 14,
+                              ),
+                              const SizedBox(width: 5),
+                              AnimatedRollingText(
+                                '${sliderPage + 1} / $_pageCount',
+                                numericValue: sliderPage + 1,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
