@@ -51,6 +51,8 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
   NoteColor? _selectedColor;
   NoteCategory? _selectedCategory;
   String? _selectedTag;
+  Future<void> _writeChain = Future<void>.value();
+  int _mutationEpoch = 0;
 
   @override
   void initState() {
@@ -59,7 +61,7 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
       for (final book in widget.books)
         if (book.isPrivate == widget.privateMode) book.id: book,
     };
-    unawaited(_loadNotes());
+    unawaited(_loadNotes(showLoading: true));
   }
 
   @override
@@ -68,8 +70,9 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
     super.dispose();
   }
 
-  Future<void> _loadNotes() async {
-    if (_allNotes.isEmpty) setState(() => _loading = true);
+  Future<void> _loadNotes({bool showLoading = false}) async {
+    final loadEpoch = _mutationEpoch;
+    if (showLoading && _allNotes.isEmpty) setState(() => _loading = true);
     final scopedBooks = _booksById.values.toList(growable: false);
     final perBook = await Future.wait(
       scopedBooks.map(
@@ -83,7 +86,7 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
     final combined = <ReaderNote>[
       for (final list in perBook) ...list,
     ];
-    if (!mounted) return;
+    if (!mounted || loadEpoch != _mutationEpoch) return;
     setState(() {
       _allNotes = sortedReaderNotes(combined, byTime: true);
       _loading = false;
@@ -168,16 +171,71 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
   }
 
   Future<void> _deleteNote(ReaderNote note) async {
-    final previousBookNotes = _allNotes
+    final previousAllNotes = _allNotes;
+    final previousBookNotes = previousAllNotes
         .where((item) => item.bookId == note.bookId)
         .toList(growable: false);
     final bookNotes = previousBookNotes
         .where((item) => item.id != note.id)
-        .toList();
-    await widget.storage.saveNotes(note.bookId, bookNotes);
-    await _loadNotes();
+        .toList(growable: false);
+    final epoch = ++_mutationEpoch;
+    setState(() {
+      _allNotes = previousAllNotes
+          .where((item) => item.id != note.id)
+          .toList(growable: false);
+    });
+    final prev = _writeChain;
+    final completer = Completer<void>();
+    _writeChain = completer.future;
+    try {
+      await prev;
+      await widget.storage.saveNotes(note.bookId, bookNotes);
+    } on Object {
+      completer.complete();
+      if (!mounted) return;
+      if (epoch == _mutationEpoch) {
+        setState(() => _allNotes = previousAllNotes);
+      }
+      AppToast.error(context, '删除笔记失败，请重试', colors: widget.colors);
+      return;
+    }
+    completer.complete();
     if (!mounted) return;
+    if (epoch == _mutationEpoch) {
+      await _loadNotes();
+      if (!mounted) return;
+    }
     _showDeleteUndoToast(note.bookId, previousBookNotes);
+  }
+
+  Widget _buildDismissDeleteBackground() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.error,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      alignment: Alignment.centerRight,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.delete_outline_rounded,
+            color: Colors.white,
+            size: 20,
+          ),
+          SizedBox(width: 6),
+          Text(
+            '删除',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showDeleteUndoToast(
@@ -192,7 +250,17 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
       actionLabel: '撤销',
       onAction: () {
         unawaited(() async {
-          await widget.storage.saveNotes(bookId, previousBookNotes);
+          final epoch = ++_mutationEpoch;
+          final prev = _writeChain;
+          final completer = Completer<void>();
+          _writeChain = completer.future;
+          try {
+            await prev;
+            await widget.storage.saveNotes(bookId, previousBookNotes);
+          } finally {
+            completer.complete();
+          }
+          if (!mounted || epoch != _mutationEpoch) return;
           await _loadNotes();
         }());
       },
@@ -425,46 +493,60 @@ class _LibraryNotesScreenState extends State<LibraryNotesScreen> {
                               itemBuilder: (context, index) {
                                 final note = filtered[index];
                                 final book = _booksById[note.bookId];
-                                return ReaderNoteCard(
-                                  note: note,
-                                  colors: colors,
-                                  bookTitle: book?.title,
-                                  onTap: () async {
-                                    if (book == null) return;
-                                    Navigator.of(context).pop();
-                                    await widget.onOpenNote(book, note);
+                                return Dismissible(
+                                  key: ValueKey<String>('note-${note.id}'),
+                                  direction: DismissDirection.endToStart,
+                                  dismissThresholds:
+                                      const <DismissDirection, double>{
+                                        DismissDirection.endToStart: 0.35,
+                                      },
+                                  background: _buildDismissDeleteBackground(),
+                                  onDismissed: (_) {
+                                    HapticFeedback.selectionClick();
+                                    unawaited(_deleteNote(note));
                                   },
-                                  onEdit: () => unawaited(_editNote(note)),
-                                  onQuoteCard: () {
-                                    if (book == null) return;
-                                    unawaited(
-                                      showReaderQuoteCardSheet(
-                                        context: context,
+                                  child: ReaderNoteCard(
+                                    note: note,
+                                    colors: colors,
+                                    bookTitle: book?.title,
+                                    onTap: () async {
+                                      if (book == null) return;
+                                      Navigator.of(context).pop();
+                                      await widget.onOpenNote(book, note);
+                                    },
+                                    onEdit: () => unawaited(_editNote(note)),
+                                    onQuoteCard: () {
+                                      if (book == null) return;
+                                      unawaited(
+                                        showReaderQuoteCardSheet(
+                                          context: context,
+                                          colors: colors,
+                                          bookTitle: book.title,
+                                          author: book.author,
+                                          note: note,
+                                          runWithSystemDialog:
+                                              widget.runWithSystemDialog,
+                                        ),
+                                      );
+                                    },
+                                    onCopy: () async {
+                                      final text = [
+                                        if (note.hasQuote) '「${note.quote}」',
+                                        if (note.hasContent) note.content,
+                                      ].join('\n\n');
+                                      await Clipboard.setData(
+                                        ClipboardData(text: text),
+                                      );
+                                      if (!context.mounted) return;
+                                      AppToast.success(
+                                        context,
+                                        '已复制笔记',
                                         colors: colors,
-                                        bookTitle: book.title,
-                                        author: book.author,
-                                        note: note,
-                                        runWithSystemDialog:
-                                            widget.runWithSystemDialog,
-                                      ),
-                                    );
-                                  },
-                                  onCopy: () async {
-                                    final text = [
-                                      if (note.hasQuote) '「${note.quote}」',
-                                      if (note.hasContent) note.content,
-                                    ].join('\n\n');
-                                    await Clipboard.setData(
-                                      ClipboardData(text: text),
-                                    );
-                                    if (!context.mounted) return;
-                                    AppToast.success(
-                                      context,
-                                      '已复制笔记',
-                                      colors: colors,
-                                    );
-                                  },
-                                  onDelete: () => unawaited(_deleteNote(note)),
+                                      );
+                                    },
+                                    onDelete: () =>
+                                        unawaited(_deleteNote(note)),
+                                  ),
                                 );
                               },
                             ),

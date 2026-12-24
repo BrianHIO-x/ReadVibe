@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/search_match.dart';
@@ -13,12 +15,14 @@ class BookSearchSheet<T extends SearchMatch> extends StatefulWidget {
   final ReaderThemeColors colors;
   final Future<List<T>> Function(String query) onSearch;
   final ValueChanged<T> onSelect;
+  final String? initialQuery;
 
   const BookSearchSheet({
     super.key,
     required this.colors,
     required this.onSearch,
     required this.onSelect,
+    this.initialQuery,
   });
 
   @override
@@ -29,6 +33,7 @@ class _BookSearchSheetState<T extends SearchMatch>
     extends State<BookSearchSheet<T>> {
   final _controller = TextEditingController();
   late final DocumentSearchController<T> _searchState;
+  late final bool _hasInitialQuery;
   List<T>? _lastResultList;
   int _resultRevision = 0;
   List<T> get _results => _searchState.results;
@@ -45,8 +50,21 @@ class _BookSearchSheetState<T extends SearchMatch>
         debugPrint('Full-text search failed: $error');
         debugPrintStack(stackTrace: stack);
       },
-    )..addListener(_onSearchStateChanged);
+    );
+    final seed = widget.initialQuery?.trim();
+    _hasInitialQuery = seed != null && seed.isNotEmpty;
+    if (seed != null && seed.isNotEmpty) {
+      _controller.value = TextEditingValue(
+        text: seed,
+        selection: TextSelection.collapsed(offset: seed.length),
+      );
+      _searchState.setQuery(seed);
+    }
     _controller.addListener(_handleQueryChanged);
+    if (_hasInitialQuery) {
+      unawaited(_search());
+    }
+    _searchState.addListener(_onSearchStateChanged);
   }
 
   void _onSearchStateChanged() {
@@ -120,7 +138,7 @@ class _BookSearchSheetState<T extends SearchMatch>
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
               child: TextField(
                 controller: _controller,
-                autofocus: true,
+                autofocus: !_hasInitialQuery,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
                 style: TextStyle(color: widget.colors.text),

@@ -77,8 +77,8 @@ void main() {
       );
 
       final json = original.toJson();
-      expect(json['schemaVersion'], 8);
-      expect(ReaderSettings.schemaVersion, 8);
+      expect(json['schemaVersion'], 9);
+      expect(ReaderSettings.schemaVersion, 9);
 
       final restored = ReaderSettings.fromJson(json);
       expect(restored, equals(original));

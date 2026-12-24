@@ -73,6 +73,27 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
   NoteColor? _colorFilter;
   NoteCategory? _categoryFilter;
   String? _tagFilter;
+  final Set<String> _locallyDismissedNoteIds = <String>{};
+  final Set<String> _locallyDismissedBookmarkIds = <String>{};
+
+  @override
+  void didUpdateWidget(covariant ReaderNotesHubSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_locallyDismissedNoteIds.isNotEmpty) {
+      final currentNoteIds = <String>{for (final note in widget.notes) note.id};
+      _locallyDismissedNoteIds.removeWhere(
+        (id) => !currentNoteIds.contains(id),
+      );
+    }
+    if (_locallyDismissedBookmarkIds.isNotEmpty) {
+      final currentBookmarkIds = <String>{
+        for (final bookmark in widget.bookmarks) bookmark.id,
+      };
+      _locallyDismissedBookmarkIds.removeWhere(
+        (id) => !currentBookmarkIds.contains(id),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -80,9 +101,24 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
     super.dispose();
   }
 
+  List<ReaderNote> get _visibleNotes => _locallyDismissedNoteIds.isEmpty
+      ? widget.notes
+      : widget.notes
+            .where((note) => !_locallyDismissedNoteIds.contains(note.id))
+            .toList(growable: false);
+
+  List<ReaderBookmark> get _visibleBookmarks =>
+      _locallyDismissedBookmarkIds.isEmpty
+      ? widget.bookmarks
+      : widget.bookmarks
+            .where(
+              (bookmark) => !_locallyDismissedBookmarkIds.contains(bookmark.id),
+            )
+            .toList(growable: false);
+
   List<ReaderNote> get _filteredNotes {
     final query = foldFullWidth(_searchController.text).trim().toLowerCase();
-    final filtered = widget.notes.where((note) {
+    final filtered = _visibleNotes.where((note) {
       if (_tab == _HubTab.writtenNotes && !note.hasContent) return false;
       if (_colorFilter != null && note.color != _colorFilter) return false;
       if (_categoryFilter != null && note.category != _categoryFilter) {
@@ -99,18 +135,19 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
   }
 
   Set<String> get _allTags => <String>{
-    for (final note in widget.notes) ...note.tags,
+    for (final note in _visibleNotes) ...note.tags,
   };
 
   Future<void> _exportMarkdown({required bool saveFile}) async {
-    if (widget.notes.isEmpty) {
+    final notesToExport = _visibleNotes;
+    if (notesToExport.isEmpty) {
       AppToast.info(context, '还没有可导出的笔记', colors: widget.colors);
       return;
     }
     final markdown = formatNotesAsMarkdown(
       bookTitle: widget.bookTitle,
       author: widget.author,
-      notes: widget.notes,
+      notes: notesToExport,
     );
     if (!saveFile) {
       await Clipboard.setData(ClipboardData(text: markdown));
@@ -159,8 +196,10 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
-    final writtenCount = widget.notes.where((n) => n.hasContent).length;
-    final highlightCount = widget.notes.length - writtenCount;
+    final visibleNotes = _visibleNotes;
+    final visibleBookmarks = _visibleBookmarks;
+    final writtenCount = visibleNotes.where((n) => n.hasContent).length;
+    final highlightCount = visibleNotes.length - writtenCount;
     final isDark = colors.background.computeLuminance() < 0.35;
 
     return AppSheetSurface(
@@ -174,7 +213,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
             AppSheetHeader(
               title: widget.isPdf ? 'PDF 笔记与书签' : '笔记与书签',
               subtitle:
-                  '$writtenCount 条想法 · $highlightCount 处划线 · ${widget.bookmarks.length} 个书签',
+                  '$writtenCount 条想法 · $highlightCount 处划线 · ${visibleBookmarks.length} 个书签',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -187,7 +226,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                       },
                       icon: Icon(Icons.add_comment_outlined, color: colors.accent),
                     ),
-                  if (_tab != _HubTab.bookmarks && widget.notes.isNotEmpty)
+                  if (_tab != _HubTab.bookmarks && visibleNotes.isNotEmpty)
                     IconButton(
                       tooltip: '搜索笔记',
                       onPressed: () =>
@@ -197,7 +236,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                         color: colors.secondary,
                       ),
                     ),
-                  if (widget.notes.isNotEmpty)
+                  if (visibleNotes.isNotEmpty)
                     AppPopupMenuButton<String>(
                       colors: colors,
                       tooltip: '导出笔记',
@@ -236,7 +275,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                 options: [
                   AppSegmentOption(
                     value: _HubTab.allNotes,
-                    label: '全部 (${widget.notes.length})',
+                    label: '全部 (${visibleNotes.length})',
                   ),
                   AppSegmentOption(
                     value: _HubTab.writtenNotes,
@@ -244,7 +283,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                   ),
                   AppSegmentOption(
                     value: _HubTab.bookmarks,
-                    label: '书签 (${widget.bookmarks.length})',
+                    label: '书签 (${visibleBookmarks.length})',
                   ),
                 ],
                 value: _tab,
@@ -285,7 +324,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
               ),
             ),
             AppReveal(
-              visible: _tab != _HubTab.bookmarks && widget.notes.isNotEmpty,
+              visible: _tab != _HubTab.bookmarks && visibleNotes.isNotEmpty,
               child: _buildFilterStrip(colors, isDark),
             ),
             Divider(height: 1, color: colors.border),
@@ -493,36 +532,49 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
       separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
       itemBuilder: (context, index) {
         final note = notes[index];
-        return ReaderNoteCard(
-          note: note,
-          colors: colors,
-          onTap: () => widget.onSelectNote(note),
-          onEdit: () async {
-            await widget.onEditNote(note);
-            if (mounted) setState(() {});
+        return Dismissible(
+          key: ValueKey<String>('note-${note.id}'),
+          direction: DismissDirection.endToStart,
+          dismissThresholds: const <DismissDirection, double>{
+            DismissDirection.endToStart: 0.35,
           },
-          onQuoteCard: () => unawaited(
-            showReaderQuoteCardSheet(
-              context: context,
-              colors: colors,
-              bookTitle: widget.bookTitle,
-              author: widget.author,
-              note: note,
-              runWithSystemDialog: widget.runWithSystemDialog,
-            ),
-          ),
-          onCopy: () => unawaited(_copySingleNote(note)),
-          onDelete: () {
+          background: _buildDismissDeleteBackground(),
+          onDismissed: (_) {
+            HapticFeedback.selectionClick();
+            setState(() => _locallyDismissedNoteIds.add(note.id));
             widget.onDeleteNote(note);
-            setState(() {});
           },
+          child: ReaderNoteCard(
+            note: note,
+            colors: colors,
+            onTap: () => widget.onSelectNote(note),
+            onEdit: () async {
+              await widget.onEditNote(note);
+              if (mounted) setState(() {});
+            },
+            onQuoteCard: () => unawaited(
+              showReaderQuoteCardSheet(
+                context: context,
+                colors: colors,
+                bookTitle: widget.bookTitle,
+                author: widget.author,
+                note: note,
+                runWithSystemDialog: widget.runWithSystemDialog,
+              ),
+            ),
+            onCopy: () => unawaited(_copySingleNote(note)),
+            onDelete: () {
+              widget.onDeleteNote(note);
+              setState(() {});
+            },
+          ),
         );
       },
     );
   }
 
   Widget _buildBookmarksList(ReaderThemeColors colors) {
-    final bookmarks = widget.bookmarks;
+    final bookmarks = _visibleBookmarks;
     if (bookmarks.isEmpty) {
       return LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
@@ -587,95 +639,141 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
       itemBuilder: (context, index) {
         final bookmark = bookmarks[index];
         final percent = (bookmark.chapterProgress * 100).clamp(0, 100).round();
-        return PressableScale(
-          pressedScale: 0.985,
-          child: Material(
-            color: colors.background.withValues(alpha: 0.8),
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => widget.onSelectBookmark(bookmark),
-              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-              child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(color: colors.border),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.bookmark_rounded, color: colors.accent),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          bookmark.chapterTitle.isEmpty
-                              ? '第 ${bookmark.chapterIndex + 1} 章'
-                              : bookmark.chapterTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.text,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (bookmark.excerpt.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            bookmark.excerpt,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: colors.secondary,
-                              fontSize: 12.5,
-                              height: 1.4,
+        return Dismissible(
+          key: ValueKey<String>('bm-${bookmark.id}'),
+          direction: DismissDirection.endToStart,
+          dismissThresholds: const <DismissDirection, double>{
+            DismissDirection.endToStart: 0.35,
+          },
+          background: _buildDismissDeleteBackground(),
+          onDismissed: (_) {
+            HapticFeedback.selectionClick();
+            setState(() => _locallyDismissedBookmarkIds.add(bookmark.id));
+            widget.onDeleteBookmark(bookmark);
+          },
+          child: PressableScale(
+            pressedScale: 0.985,
+            child: Material(
+              color: colors.background.withValues(alpha: 0.8),
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => widget.onSelectBookmark(bookmark),
+                overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.bookmark_rounded, color: colors.accent),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              bookmark.chapterTitle.isEmpty
+                                  ? '第 ${bookmark.chapterIndex + 1} 章'
+                                  : bookmark.chapterTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.text,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 4),
-                        Text(
-                          widget.isPdf
-                              ? '阅读进度 $percent%'
-                              : '章内 $percent% · ${_formatBookmarkDate(bookmark.createdAt)}',
-                          style: TextStyle(color: colors.secondary, fontSize: 11),
+                            if (bookmark.excerpt.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                bookmark.excerpt,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colors.secondary,
+                                  fontSize: 12.5,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 4),
+                            Text(
+                              widget.isPdf
+                                  ? '阅读进度 $percent%'
+                                  : '章内 $percent% · ${_formatBookmarkDate(bookmark.createdAt)}',
+                              style: TextStyle(
+                                color: colors.secondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                  if (widget.onPromoteBookmarkToNote != null)
-                    IconButton(
-                      tooltip: '转为笔记',
-                      icon: Icon(
-                        Icons.edit_note_rounded,
-                        color: colors.secondary,
-                        size: 20,
                       ),
-                      onPressed: () async {
-                        await widget.onPromoteBookmarkToNote!(bookmark);
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                  IconButton(
-                    tooltip: '删除书签',
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      color: colors.secondary,
-                      size: 20,
-                    ),
-                    onPressed: () {
-                      widget.onDeleteBookmark(bookmark);
-                      setState(() {});
-                    },
+                      if (widget.onPromoteBookmarkToNote != null)
+                        IconButton(
+                          tooltip: '转为笔记',
+                          icon: Icon(
+                            Icons.edit_note_rounded,
+                            color: colors.secondary,
+                            size: 20,
+                          ),
+                          onPressed: () async {
+                            await widget.onPromoteBookmarkToNote!(bookmark);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                      IconButton(
+                        tooltip: '删除书签',
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          color: colors.secondary,
+                          size: 20,
+                        ),
+                        onPressed: () {
+                          widget.onDeleteBookmark(bookmark);
+                          setState(() {});
+                        },
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
-        ),
         );
       },
+    );
+  }
+
+  Widget _buildDismissDeleteBackground() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.error,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      alignment: Alignment.centerRight,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.delete_outline_rounded,
+            color: Colors.white,
+            size: 20,
+          ),
+          SizedBox(width: 6),
+          Text(
+            '删除',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

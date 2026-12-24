@@ -24,6 +24,7 @@ class ReaderSelectionToolbar extends StatefulWidget {
     this.onAddNote,
     this.onQuoteCard,
     required this.onCopy,
+    this.onSearchInBook,
     this.onShare,
     this.onSelectAll,
     required this.onTranslate,
@@ -38,6 +39,7 @@ class ReaderSelectionToolbar extends StatefulWidget {
   final VoidCallback? onAddNote;
   final VoidCallback? onQuoteCard;
   final VoidCallback onCopy;
+  final VoidCallback? onSearchInBook;
   final VoidCallback? onShare;
   final VoidCallback? onSelectAll;
   final VoidCallback onTranslate;
@@ -302,6 +304,14 @@ class _ReaderSelectionToolbarState extends State<ReaderSelectionToolbar>
                                 textColor: colors.text,
                                 onTap: widget.onCopy,
                               ),
+                              if (widget.onSearchInBook != null)
+                                _ToolbarAction(
+                                  icon: Icons.manage_search_rounded,
+                                  label: '书内搜',
+                                  color: colors.accent,
+                                  textColor: colors.text,
+                                  onTap: widget.onSearchInBook!,
+                                ),
                               if (widget.onQuoteCard != null)
                                 _ToolbarAction(
                                   icon: Icons.style_outlined,
@@ -318,8 +328,8 @@ class _ReaderSelectionToolbarState extends State<ReaderSelectionToolbar>
                                 onTap: widget.onTranslate,
                               ),
                               _ToolbarAction(
-                                icon: Icons.search_rounded,
-                                label: '搜索',
+                                icon: Icons.travel_explore_rounded,
+                                label: '网页搜',
                                 color: colors.secondary,
                                 textColor: colors.text,
                                 onTap: widget.onSearch,
