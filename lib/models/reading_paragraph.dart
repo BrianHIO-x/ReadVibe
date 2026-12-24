@@ -6,10 +6,16 @@ final _paragraphBreak = RegExp(r'(?:\r\n?|\n)+');
 String visibleParagraphBody(String text) =>
     text.replaceFirst(_leadingWhitespace, '').trimRight();
 
-String richParagraphPrefix(EpubContentBlock block) => List<String>.filled(
-  block.style.textIndentEm.round().clamp(0, 8),
-  '　',
-).join();
+String richParagraphPrefix(
+  EpubContentBlock block, {
+  bool paragraphIndent = true,
+}) {
+  if (!paragraphIndent) return '';
+  return List<String>.filled(
+    block.style.textIndentEm.round().clamp(0, 8),
+    '　',
+  ).join();
+}
 
 class ReadingParagraph {
   const ReadingParagraph({required this.body, required this.prefix});
@@ -20,20 +26,27 @@ class ReadingParagraph {
 
 /// Shared paragraph ordering for reader rendering and search coordinates.
 /// Headings participate exactly like other visible text blocks.
-Iterable<ReadingParagraph> readingParagraphs(Chapter chapter) sync* {
+Iterable<ReadingParagraph> readingParagraphs(
+  Chapter chapter, {
+  bool paragraphIndent = true,
+}) sync* {
   if (chapter.hasRichEpubContent) {
     for (final block in chapter.epubBlocks) {
       if (!block.isText) continue;
       final body = visibleParagraphBody(block.text);
       if (body.isNotEmpty) {
-        yield ReadingParagraph(body: body, prefix: richParagraphPrefix(block));
+        yield ReadingParagraph(
+          body: body,
+          prefix: richParagraphPrefix(block, paragraphIndent: paragraphIndent),
+        );
       }
     }
   } else {
+    final plainPrefix = paragraphIndent ? '　　' : '';
     for (final raw in chapter.content.split(_paragraphBreak)) {
       final body = visibleParagraphBody(raw);
       if (body.isNotEmpty) {
-        yield ReadingParagraph(body: body, prefix: '　　');
+        yield ReadingParagraph(body: body, prefix: plainPrefix);
       }
     }
   }

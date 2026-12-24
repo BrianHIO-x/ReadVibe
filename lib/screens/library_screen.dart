@@ -28,6 +28,7 @@ import '../services/library_backup_service.dart';
 import '../services/private_shelf_lock.dart';
 import '../services/reading_session_store.dart';
 import '../services/reading_stats_service.dart';
+import '../services/shelf_view_prefs.dart';
 import '../services/storage_service.dart';
 import '../services/update_service.dart';
 import '../theme/app_button_styles.dart';
@@ -40,6 +41,7 @@ import '../widgets/app_micro_interactions.dart';
 import '../widgets/app_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/book_card.dart';
+import '../widgets/book_list_tile.dart';
 import '../widgets/data_safety_sheet.dart';
 import '../widgets/global_settings_sheet.dart';
 import '../widgets/library_batch_bar.dart';
@@ -99,6 +101,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   late final PrivateShelfController _privateShelf;
   final _sessionStore = ReadingSessionStore();
   final _readingStatsService = ReadingStatsService();
+  final _shelfViewPrefs = const ShelfViewPrefs();
   late final Future<void> _privateConfigReady;
   final _selection = LibrarySelectionController();
 
@@ -132,6 +135,9 @@ class _LibraryScreenState extends State<LibraryScreen>
   bool _librarySearchVisible = false;
   bool _groupBarVisible = false;
   ShelfFilter _shelfFilter = ShelfFilter.all;
+  ShelfViewMode _shelfViewMode = ShelfViewMode.grid;
+  ShelfSortOrder _shelfSortOrder = ShelfSortOrder.custom;
+  bool _shelfViewPrefsLoaded = false;
 
   late final AnimationController _gridEntranceController;
   late final AnimationController _emptyIconController;
@@ -345,17 +351,15 @@ class _LibraryScreenState extends State<LibraryScreen>
           };
         })
         .toList(growable: false);
-    if (_shelfFilter == ShelfFilter.recent) {
-      filtered.sort((first, second) {
-        final firstDate = _progressMap[first.id]?.lastReadDate;
-        final secondDate = _progressMap[second.id]?.lastReadDate;
-        if (firstDate == null && secondDate == null) return 0;
-        if (firstDate == null) return 1;
-        if (secondDate == null) return -1;
-        return secondDate.compareTo(firstDate);
-      });
+    if (_reorderMode) {
+      return filtered;
     }
-    return filtered;
+    final effectiveSortOrder =
+        _shelfFilter == ShelfFilter.recent &&
+            _shelfSortOrder == ShelfSortOrder.custom
+        ? ShelfSortOrder.recentRead
+        : _shelfSortOrder;
+    return sortShelfBooks(filtered, effectiveSortOrder, _progressMap);
   }
 
   bool get _hasShelfQueryOrFilter =>
@@ -408,11 +412,13 @@ class _LibraryScreenState extends State<LibraryScreen>
             bookMinutes: 0,
           ),
         ),
+        _shelfViewPrefs.load(),
       ]);
       final books = results[0] as List<Book>;
       final storedSettings = results[1] as ReaderSettings;
       final groups = results[2] as List<String>;
       final readingStats = results[4] as ReadingStatsSummary;
+      final shelfViewSettings = results[5] as ShelfViewSettings;
       final settings = await _fontService.ensureImportedFontLoaded(
         storedSettings,
       );
@@ -445,6 +451,11 @@ class _LibraryScreenState extends State<LibraryScreen>
           }
           _settings = settings;
           _readingStats = readingStats;
+          if (!_shelfViewPrefsLoaded) {
+            _shelfViewMode = shelfViewSettings.viewMode;
+            _shelfSortOrder = shelfViewSettings.sortOrder;
+            _shelfViewPrefsLoaded = true;
+          }
           _loading = false;
         });
         _privateShelf.syncThemeColors(_feedbackColors);
@@ -1029,6 +1040,11 @@ class _LibraryScreenState extends State<LibraryScreen>
       _lastReorderTargetAt = null;
     });
     if (shouldPersistOrder) {
+      if (_shelfSortOrder != ShelfSortOrder.custom) {
+        _shelfViewPrefsLoaded = true;
+        _shelfSortOrder = ShelfSortOrder.custom;
+        unawaited(_shelfViewPrefs.saveSortOrder(ShelfSortOrder.custom));
+      }
       unawaited(_persistBookOrder());
     }
     _reorderFocusTimer?.cancel();
@@ -1135,6 +1151,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 todayReadingMinutes: _readingStats.todayMinutes,
                 readingStreakDays: _readingStats.streakDays,
                 totalReadingMinutes: _readingStats.totalMinutes,
+                last7DaysMinutes: _readingStats.last7DaysMinutes,
               ),
             );
           },
@@ -2081,6 +2098,20 @@ class _LibraryScreenState extends State<LibraryScreen>
                   groups: _shelfGroups,
                   selectedGroup: _selectedGroup,
                   groupBarVisible: _groupBarVisible,
+                  viewMode: _shelfViewMode,
+                  onViewModeChanged: (mode) {
+                    if (_shelfViewMode == mode) return;
+                    _shelfViewPrefsLoaded = true;
+                    setState(() => _shelfViewMode = mode);
+                    unawaited(_shelfViewPrefs.saveViewMode(mode));
+                  },
+                  sortOrder: _shelfSortOrder,
+                  onSortOrderChanged: (order) {
+                    if (_shelfSortOrder == order) return;
+                    _shelfViewPrefsLoaded = true;
+                    setState(() => _shelfSortOrder = order);
+                    unawaited(_shelfViewPrefs.saveSortOrder(order));
+                  },
                   onSelected: (value) => setState(() => _shelfFilter = value),
                   onToggleGroupBar: () => setState(() {
                     if (_groupBarVisible || _selectedGroup != null) {
@@ -2578,6 +2609,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     final books = visibleBooks;
     final selecting = _selection.isSelecting;
     final continueBook = _resolveContinueReadingBook(shelfBooks);
+    final isListView = _shelfViewMode == ShelfViewMode.list;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2595,17 +2627,21 @@ class _LibraryScreenState extends State<LibraryScreen>
         final painted = BookCard.paintedHeight(context, cellWidth);
         final cellHeight = math.max(cellWidth / 0.52, painted);
         final continueCardReserve = continueBook != null ? 156.0 : 0.0;
-        final booksFit = _shelfBooksFitViewport(
-          screenWidth: MediaQuery.sizeOf(context).width,
-          viewportWidth: constraints.maxWidth,
-          viewportHeight: constraints.maxHeight,
-          bookCount: books.length,
-          topPadding: AppSpacing.md + continueCardReserve,
-          horizontalPadding: AppSpacing.md,
-          gestureInset: selecting ? 0 : MediaQuery.paddingOf(context).bottom,
-          paintedHeight: (w) => BookCard.paintedHeight(context, w),
-          cellHeight: cellHeight,
-        );
+        final booksFit = isListView
+            ? false
+            : _shelfBooksFitViewport(
+                screenWidth: MediaQuery.sizeOf(context).width,
+                viewportWidth: constraints.maxWidth,
+                viewportHeight: constraints.maxHeight,
+                bookCount: books.length,
+                topPadding: AppSpacing.md + continueCardReserve,
+                horizontalPadding: AppSpacing.md,
+                gestureInset: selecting
+                    ? 0
+                    : MediaQuery.paddingOf(context).bottom,
+                paintedHeight: (w) => BookCard.paintedHeight(context, w),
+                cellHeight: cellHeight,
+              );
         _pinShelfOffsetWhenItFits(_gridScrollController, booksFit);
         return RefreshIndicator(
           onRefresh: _loadData,
@@ -2646,7 +2682,75 @@ class _LibraryScreenState extends State<LibraryScreen>
                                   ? AppSpacing.md
                                   : MediaQuery.paddingOf(context).bottom),
                   ),
-                  sliver: SliverGrid.builder(
+                  sliver: isListView
+                      ? SliverList.separated(
+                          itemCount: books.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: AppSpacing.sm),
+                          findItemIndexCallback: (key) {
+                            if (key is! ValueKey<String>) return null;
+                            final index = books.indexWhere(
+                              (book) => book.id == key.value,
+                            );
+                            return index < 0 ? null : index;
+                          },
+                          itemBuilder: (context, index) {
+                            final book = books[index];
+                            final tileKey = GlobalObjectKey(
+                              'book-list-tile-${book.id}',
+                            );
+                            final coverKey = GlobalObjectKey(
+                              'book-cover-source-${book.id}',
+                            );
+                            final tile = RepaintBoundary(
+                              key: tileKey,
+                              child: BookListTile(
+                                book: book,
+                                progress: _progressMap[book.id],
+                                availability:
+                                    _availabilityMap[book.id] ??
+                                    BookAvailability.available,
+                                colors: colors,
+                                coverKey: coverKey,
+                                selectionMode: selecting,
+                                selected:
+                                    selecting && _selection.isSelected(book.id),
+                                onTap: selecting
+                                    ? () => _selection.toggle(book.id)
+                                    : () => _openBookFromCover(book, coverKey),
+                                onLongPress: selecting
+                                    ? () => _selection.toggle(book.id)
+                                    : () => _showBookActions(book),
+                              ),
+                            );
+
+                            final staggerIndex = math.min(index, 11);
+                            final start = (staggerIndex * 0.04).clamp(0.0, 0.6);
+                            final interval = Interval(
+                              start,
+                              (start + 0.4).clamp(0.0, 1.0),
+                              curve: AppMotion.standard,
+                            );
+                            return AnimatedBuilder(
+                              key: ValueKey<String>(book.id),
+                              animation: _gridEntranceController,
+                              builder: (context, child) {
+                                final value = interval.transform(
+                                  _gridEntranceController.value,
+                                );
+                                return Opacity(
+                                  opacity: value,
+                                  child: Transform.translate(
+                                    offset: Offset(0, (1 - value) * 16),
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: tile,
+                            );
+                          },
+                        )
+                      : SliverGrid.builder(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: columns,
                       mainAxisExtent: cellHeight,

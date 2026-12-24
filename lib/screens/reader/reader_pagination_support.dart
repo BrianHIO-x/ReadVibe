@@ -22,6 +22,8 @@ class SimulationLayoutSignature {
   final String? importedFontPath;
   final FontWeight fontWeight;
   final ReaderParagraphSpacing paragraphSpacing;
+  final bool paragraphIndent;
+  final ReaderTextAlignment textAlignment;
   final double? maxImageHeight;
   final Locale? locale;
 
@@ -38,7 +40,9 @@ class SimulationLayoutSignature {
        importedFontFamily = settings.importedFontFamily,
        importedFontPath = settings.importedFontPath,
        fontWeight = settings.effectiveFontWeight,
-       paragraphSpacing = settings.paragraphSpacing;
+       paragraphSpacing = settings.paragraphSpacing,
+       paragraphIndent = settings.paragraphIndent,
+       textAlignment = settings.textAlignment;
 
   bool matches(SimulationLayoutSignature other) {
     return contentWidth == other.contentWidth &&
@@ -50,6 +54,8 @@ class SimulationLayoutSignature {
         importedFontPath == other.importedFontPath &&
         fontWeight == other.fontWeight &&
         paragraphSpacing == other.paragraphSpacing &&
+        paragraphIndent == other.paragraphIndent &&
+        textAlignment == other.textAlignment &&
         maxImageHeight == other.maxImageHeight &&
         locale == other.locale;
   }

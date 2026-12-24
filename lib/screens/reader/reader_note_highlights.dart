@@ -455,9 +455,13 @@ class RenderNoteHighlights extends RenderProxyBox {
     final quote = span.note.quote.trim();
 
     if (end > start && quote.isNotEmpty) {
-      final slice = plainText.substring(start, end).trim();
+      final rawSlice = plainText.substring(start, end);
+      if (rawSlice == quote) {
+        return (start, end);
+      }
       final prefixLen = math.min(12, quote.length);
-      if (slice.contains(quote.substring(0, prefixLen))) {
+      if (rawSlice.startsWith(quote.substring(0, prefixLen)) &&
+          (rawSlice.length - quote.length).abs() <= 2) {
         return (start, end);
       }
     }

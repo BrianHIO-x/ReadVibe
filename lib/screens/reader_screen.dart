@@ -31,6 +31,7 @@ import '../services/font_service.dart';
 import '../services/book_search_service.dart';
 import '../services/motion_service.dart';
 import '../services/reader_ergonomics_service.dart';
+import '../services/reading_pace_estimator.dart';
 import '../services/reading_stats_service.dart';
 import '../services/storage_service.dart';
 import '../services/storage/chapter_disk_store.dart' show LazyChapter;
@@ -45,6 +46,7 @@ import '../widgets/chapter_editor_sheet.dart';
 import '../widgets/book_search_sheet.dart';
 import '../widgets/reader_auto_scroll_bar.dart';
 import '../widgets/reader_brightness_overlay.dart';
+import '../widgets/reader_focus_ruler.dart';
 import '../widgets/reader_jump_back_pill.dart';
 import '../widgets/reader_note_composer_sheet.dart';
 import '../widgets/reader_note_quick_sheet.dart';
@@ -87,12 +89,14 @@ class _ReaderFooterMetrics {
   const _ReaderFooterMetrics({
     this.chapterTitle,
     this.progressFraction,
+    this.bookProgressFraction,
     this.currentPage,
     this.totalPages,
   });
 
   final String? chapterTitle;
   final double? progressFraction;
+  final double? bookProgressFraction;
   final int? currentPage;
   final int? totalPages;
 
@@ -102,12 +106,18 @@ class _ReaderFooterMetrics {
       other is _ReaderFooterMetrics &&
           other.chapterTitle == chapterTitle &&
           other.progressFraction == progressFraction &&
+          other.bookProgressFraction == bookProgressFraction &&
           other.currentPage == currentPage &&
           other.totalPages == totalPages;
 
   @override
-  int get hashCode =>
-      Object.hash(chapterTitle, progressFraction, currentPage, totalPages);
+  int get hashCode => Object.hash(
+    chapterTitle,
+    progressFraction,
+    bookProgressFraction,
+    currentPage,
+    totalPages,
+  );
 }
 
 /// Reader screen — displays book content with settings overlay
@@ -171,6 +181,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   // the page, and a leaf that is off its resting place.
   final Object _touchMotion = Object();
   final Object _pageMotion = Object();
+  final Object _orientationOwner = Object();
   late final AnimationController _pageTurnController;
   Animation<double>? _pageTurnAnimation;
   Animation<double>? _pageCurlLiftAnimation;
@@ -325,6 +336,8 @@ class _ReaderScreenState extends State<ReaderScreen>
           : 560.0,
       devicePixelRatio: _readerDevicePixelRatio,
       locale: _readerLocale,
+      paragraphIndent: _settings.paragraphIndent,
+      textAlignment: _settings.textAlignment,
     );
   }
 
@@ -711,10 +724,28 @@ class _ReaderScreenState extends State<ReaderScreen>
     );
   }
 
+  void _syncOrientationLock([ReaderOrientationMode? mode]) {
+    final target = mode ?? _settings.orientationMode;
+    _ignorePlatformFuture(
+      ReaderWindowController.setOrientationLock(
+        _orientationOwner,
+        ReaderOrientationLock.fromWireName(target.wireName),
+      ),
+      'set reader orientation lock',
+    );
+  }
+
   Future<void> _closeReader() async {
     if (_closingReader) return;
     setState(() => _closingReader = true);
     _autoScrollController.stop();
+    _ignorePlatformFuture(
+      ReaderWindowController.setOrientationLock(
+        _orientationOwner,
+        ReaderOrientationLock.auto,
+      ),
+      'restore orientation lock on close',
+    );
     _ignorePlatformFuture(
       ReaderErgonomicsService.setVolumeKeyCapture(false),
       'disable volume key capture on close',
@@ -823,6 +854,8 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (!mounted) return;
 
     _settings = loadedSettings;
+    _layoutCache.setParagraphIndent(loadedSettings.paragraphIndent);
+    _syncOrientationLock(loadedSettings.orientationMode);
     widget.onSettingsChanged?.call(loadedSettings);
     if (loadedSettings.fontFamily != savedSettings.fontFamily) {
       _persistSettings(loadedSettings);
@@ -1454,6 +1487,13 @@ class _ReaderScreenState extends State<ReaderScreen>
     _jumpHistoryController.dispose();
     _statusFooterNotifier.dispose();
     _ignorePlatformFuture(
+      ReaderWindowController.setOrientationLock(
+        _orientationOwner,
+        ReaderOrientationLock.auto,
+      ),
+      'restore orientation lock on dispose',
+    );
+    _ignorePlatformFuture(
       ReaderWindowController.setKeepScreenOn(this, false),
       'disable keep screen on',
     );
@@ -1658,12 +1698,25 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   Chapter get _currentChapter => _book.chapters[_chapterIndex];
 
-  List<String> _paragraphsFor(Chapter chapter) =>
-      _layoutCache.paragraphs(chapter);
+  List<String> _paragraphsFor(Chapter chapter, {bool? paragraphIndent}) =>
+      _layoutCache.paragraphs(
+        chapter,
+        paragraphIndent: paragraphIndent ?? _settings.paragraphIndent,
+      );
 
-  int _paragraphPrefixLength(Chapter chapter, int paragraphIndex) {
+  int _paragraphPrefixLength(
+    Chapter chapter,
+    int paragraphIndex, {
+    bool? paragraphIndent,
+  }) {
+    final useIndent = paragraphIndent ?? _settings.paragraphIndent;
+    if (!useIndent) return 0;
     if (!chapter.hasRichEpubContent) return _paragraphIndent.length;
-    return _epubLayout.paragraphPrefixLength(chapter, paragraphIndex);
+    return _epubLayout.paragraphPrefixLength(
+      chapter,
+      paragraphIndex,
+      paragraphIndent: useIndent,
+    );
   }
 
   bool _changesTextLayout(ReaderSettings current, ReaderSettings next) {
@@ -1675,6 +1728,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         current.importedFontPath != next.importedFontPath ||
         current.pageMargin != next.pageMargin ||
         current.paragraphSpacing != next.paragraphSpacing ||
+        current.paragraphIndent != next.paragraphIndent ||
+        current.textAlignment != next.textAlignment ||
         current.readingMode != next.readingMode;
   }
 
@@ -2238,7 +2293,12 @@ class _ReaderScreenState extends State<ReaderScreen>
             paragraphIndex: paragraphIndex,
             characterOffset: position.clamp(
               0,
-              _epubLayout.formatParagraph(block).length,
+              _epubLayout
+                  .formatParagraph(
+                    block,
+                    paragraphIndent: settings.paragraphIndent,
+                  )
+                  .length,
             ),
           );
         } finally {
@@ -2285,7 +2345,10 @@ class _ReaderScreenState extends State<ReaderScreen>
             // The offset lands in the left cell, the right cell, or the
             // separator between them; the row maps each to its own column.
             try {
-              final paragraph = _epubLayout.formatParagraph(block);
+              final paragraph = _epubLayout.formatParagraph(
+                block,
+                paragraphIndent: settings.paragraphIndent,
+              );
               return cursor +
                   metrics.leading +
                   innerPadTop +
@@ -2303,7 +2366,10 @@ class _ReaderScreenState extends State<ReaderScreen>
             width: width,
           );
           try {
-            final paragraph = _epubLayout.formatParagraph(block);
+            final paragraph = _epubLayout.formatParagraph(
+              block,
+              paragraphIndent: settings.paragraphIndent,
+            );
             final caret = painter.getOffsetForCaret(
               TextPosition(
                 offset: anchor.characterOffset.clamp(0, paragraph.length),
@@ -2453,9 +2519,11 @@ class _ReaderScreenState extends State<ReaderScreen>
     final title = _epubLayout.formatChapterTitle(
       _book.chapters[safeChapter].title,
     );
+    final hairlineFraction = (rawBookFraction * 500).round() / 500.0;
     _statusFooterNotifier.value = _ReaderFooterMetrics(
       chapterTitle: title,
       progressFraction: quantizedFraction,
+      bookProgressFraction: hairlineFraction,
       currentPage: currentPage,
       totalPages: totalPages,
     );
@@ -2704,6 +2772,26 @@ class _ReaderScreenState extends State<ReaderScreen>
               ),
             ),
 
+            // ── Pure-visual Focus Reading Ruler ─────
+            Positioned.fill(
+              child: ReaderFocusRulerOverlay(
+                colors: themeColors,
+                enabled:
+                    _settings.focusRulerEnabled &&
+                    !_showOverlay &&
+                    !_readerModalOpen,
+                bandHeight: _settings.focusRulerHeight,
+                topInset: contentInsets.top,
+                bottomInset:
+                    viewPadding.bottom +
+                    (_settings.showReadingStatusBar &&
+                            !_autoScrollController.isActive
+                        ? 28.0
+                        : (_autoScrollController.isActive ? 76.0 : 8.0)),
+                rightInset: contentInsets.right,
+              ),
+            ),
+
             // ── Whisper-quiet micro status footer ──
             if (_settings.showReadingStatusBar &&
                 !_showOverlay &&
@@ -2718,6 +2806,8 @@ class _ReaderScreenState extends State<ReaderScreen>
                     colors: themeColors,
                     chapterTitle: metrics.chapterTitle,
                     progressFraction: metrics.progressFraction,
+                    bookProgressFraction:
+                        metrics.bookProgressFraction ?? metrics.progressFraction,
                     currentPage: metrics.currentPage,
                     totalPages: metrics.totalPages,
                     horizontalPadding: horizontalPadding,

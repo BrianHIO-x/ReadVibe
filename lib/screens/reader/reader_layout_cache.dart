@@ -27,8 +27,10 @@ class ReaderLayoutCache {
   SimulationLayoutSignature? _lineSignature;
   double? _lineExtent;
   TextPolishConfig _polishConfig = const TextPolishConfig();
+  bool _paragraphIndent = true;
 
   TextPolishConfig get polishConfig => _polishConfig;
+  bool get paragraphIndent => _paragraphIndent;
 
   /// Updates the active local non-destructive reading polish config and
   /// invalidates cached paragraphs and layout extents whenever it changes.
@@ -38,7 +40,19 @@ class ReaderLayoutCache {
     clear();
   }
 
-  List<String> paragraphs(Chapter chapter) {
+  /// Updates whether first-line paragraph indentation (`\u3000\u3000`) is
+  /// prepended to rendered paragraphs, invalidating cached paragraphs and
+  /// layout extents immediately when toggled.
+  void setParagraphIndent(bool enabled) {
+    if (_paragraphIndent == enabled) return;
+    _paragraphIndent = enabled;
+    clear();
+  }
+
+  List<String> paragraphs(Chapter chapter, {bool? paragraphIndent}) {
+    if (paragraphIndent != null && paragraphIndent != _paragraphIndent) {
+      setParagraphIndent(paragraphIndent);
+    }
     final key = chapter.index;
     final cached = _paragraphs.remove(key);
     if (cached != null) {
@@ -46,9 +60,15 @@ class ReaderLayoutCache {
       return cached;
     }
     final List<String> values;
+    final useIndent = _paragraphIndent;
+    final plainPrefix = useIndent ? '　　' : '';
     if (!chapter.hasRichEpubContent && _polishConfig.isActive) {
       final rawBodies = <String>[
-        for (final paragraph in readingParagraphs(chapter)) paragraph.body,
+        for (final paragraph in readingParagraphs(
+          chapter,
+          paragraphIndent: useIndent,
+        ))
+          paragraph.body,
       ];
       final polishedBodies = TextPolishService.applyToParagraphs(
         rawBodies,
@@ -56,11 +76,14 @@ class ReaderLayoutCache {
       );
       values = List<String>.unmodifiable(<String>[
         for (final body in polishedBodies)
-          if (body.trim().isNotEmpty) '　　${body.trimLeft()}',
+          if (body.trim().isNotEmpty) '$plainPrefix${body.trimLeft()}',
       ]);
     } else {
       values = List<String>.unmodifiable(
-        readingParagraphs(chapter).map((paragraph) => paragraph.displayText),
+        readingParagraphs(
+          chapter,
+          paragraphIndent: useIndent,
+        ).map((paragraph) => paragraph.displayText),
       );
     }
     final characters = _length(values);

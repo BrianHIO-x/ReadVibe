@@ -313,6 +313,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
           onQuickHighlight: _quickHighlightSelection,
           onAddNote: _addNoteForSelection,
           onShareQuoteCard: _shareQuoteCardForSelection,
+          onSearchInBook: _searchInBookForSelection,
           edgeScrollController: _scrollController,
           edgeScrollEnabled: !_readerModalOpen,
           child: CustomScrollView(
@@ -347,6 +348,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       TextSpan(text: text),
       style: bodyStyle,
       nearby: (chapterIndex - _chapterIndex).abs() <= 1,
+      textAlign: _settings.textAlignment.textAlign,
     );
     final noteSpans = hasNotes
         ? _noteSpansForParagraph(chapterIndex, paragraphIndex)
@@ -841,6 +843,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       final bodyText = ReaderJustifiedText(
         TextSpan(text: paragraphs[paragraphIndex]),
         style: bodyStyle,
+        textAlign: _settings.textAlignment.textAlign,
         strutStyle: simulationPage
             ? StrutStyle(
                 fontFamily: fontFamily,
@@ -930,6 +933,7 @@ extension _ReaderScreenModeViews on _ReaderScreenState {
       onQuickHighlight: _quickHighlightSelection,
       onAddNote: _addNoteForSelection,
       onShareQuoteCard: _shareQuoteCardForSelection,
+      onSearchInBook: _searchInBookForSelection,
       edgeScrollController:
           !simulationPage && identical(controller, _scrollController)
           ? controller

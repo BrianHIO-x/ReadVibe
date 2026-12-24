@@ -401,7 +401,12 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
     if (pending == null) return;
     final snapshot = _currentScrollSnapshot();
     final previousMode = _settings.readingMode;
+    final previousIndent = _settings.paragraphIndent;
+    final previousAlignment = _settings.textAlignment;
+    final previousTheme = _settings.theme;
     final modeChanged = previousMode != pending.readingMode;
+    final indentChanged = previousIndent != pending.paragraphIndent;
+    final alignmentChanged = previousAlignment != pending.textAlignment;
     final textLayoutChanged = _changesTextLayout(_settings, pending);
     ReadingTextAnchor? textAnchor;
     if (textLayoutChanged) {
@@ -412,6 +417,39 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
         textAnchor = _captureReadingTextAnchor(snapshot);
         _pinnedReadingAnchor = textAnchor;
       }
+      if (indentChanged &&
+          textAnchor != null &&
+          !textAnchor.isChapterTop &&
+          textAnchor.chapterIndex >= 0 &&
+          textAnchor.chapterIndex < _book.chapters.length) {
+        final chapter = _book.chapters[textAnchor.chapterIndex];
+        final oldPrefix = _paragraphPrefixLength(
+          chapter,
+          textAnchor.paragraphIndex,
+          paragraphIndent: previousIndent,
+        );
+        final newPrefix = _paragraphPrefixLength(
+          chapter,
+          textAnchor.paragraphIndex,
+          paragraphIndent: pending.paragraphIndent,
+        );
+        final adjustedOffset =
+            math.max(0, textAnchor.characterOffset - oldPrefix) + newPrefix;
+        textAnchor = ReadingTextAnchor(
+          chapterIndex: textAnchor.chapterIndex,
+          paragraphIndex: textAnchor.paragraphIndex,
+          characterOffset: adjustedOffset,
+          isChapterTop: textAnchor.isChapterTop,
+        );
+        _pinnedReadingAnchor = textAnchor;
+      }
+    }
+    if (indentChanged) {
+      _layoutCache.setParagraphIndent(pending.paragraphIndent);
+    }
+    if (indentChanged || alignmentChanged || previousTheme != pending.theme) {
+      _discardPageTurnSnapshot();
+      _discardReversePageTurnSnapshot();
     }
     final rebuildsContinuous =
         previousMode == ReaderReadingMode.continuous ||
@@ -489,6 +527,10 @@ extension _ReaderScreenPageTurn on _ReaderScreenState {
       _scheduleSimulationSnapshotWarmup();
     }
     _syncVolumeKeyCapture();
+    _syncOrientationLock(pending.orientationMode);
+    if (previousTheme != pending.theme) {
+      _applySystemBarStyle();
+    }
     _sessionTracker?.updateEyeRestInterval(pending.eyeRestReminderMinutes);
     _autoScrollController.setMode(
       AutoScrollMode.fromReadingMode(pending.readingMode),

@@ -261,6 +261,8 @@ class ReaderEpubLayout {
     this.maxImageHeight = 560.0,
     this.devicePixelRatio = 2.0,
     this.locale,
+    this.paragraphIndent = true,
+    this.textAlignment = ReaderTextAlignment.justify,
   });
 
   final TextScaler textScaler;
@@ -273,14 +275,22 @@ class ReaderEpubLayout {
   final double maxImageHeight;
   final double devicePixelRatio;
   final Locale? locale;
+  final bool paragraphIndent;
+  final ReaderTextAlignment textAlignment;
 
-  String formatParagraph(EpubContentBlock block) {
+  String formatParagraph(EpubContentBlock block, {bool? paragraphIndent}) {
     final body = visibleParagraphBody(block.text);
     if (body.isEmpty) return '';
-    return '${richParagraphPrefix(block)}$body';
+    final useIndent = paragraphIndent ?? this.paragraphIndent;
+    return '${richParagraphPrefix(block, paragraphIndent: useIndent)}$body';
   }
 
-  int paragraphPrefixLength(Chapter chapter, int paragraphIndex) {
+  int paragraphPrefixLength(
+    Chapter chapter,
+    int paragraphIndex, {
+    bool? paragraphIndent,
+  }) {
+    if (!(paragraphIndent ?? this.paragraphIndent)) return 0;
     var current = 0;
     for (final block in chapter.epubBlocks) {
       if (!block.isText || block.text.trim().isEmpty) continue;
@@ -434,7 +444,7 @@ class ReaderEpubLayout {
     required ReaderSettings settings,
     required double width,
   }) {
-    final parts = _rowTextParts(block);
+    final parts = _rowTextParts(block, paragraphIndent: settings.paragraphIndent);
     if (parts == null) return null;
     final innerWidth = math.max(
       1.0,
@@ -485,7 +495,7 @@ class ReaderEpubLayout {
     required ReaderReadingMode mode,
     required double width,
   }) {
-    final parts = _rowTextParts(block);
+    final parts = _rowTextParts(block, paragraphIndent: settings.paragraphIndent);
     if (parts == null) return null;
     final innerWidth = math.max(
       1.0,
@@ -541,7 +551,10 @@ class ReaderEpubLayout {
     );
   }
 
-  _EpubRowTextParts? _rowTextParts(EpubContentBlock block) {
+  _EpubRowTextParts? _rowTextParts(
+    EpubContentBlock block, {
+    required bool paragraphIndent,
+  }) {
     if (!block.hasTrailingCell) return null;
     final text = block.text;
     final body = visibleParagraphBody(text);
@@ -553,7 +566,7 @@ class ReaderEpubLayout {
     if (trailingCellStart <= bodyStart || trailingCellStart >= bodyEnd) {
       return null;
     }
-    final formatted = formatParagraph(block);
+    final formatted = formatParagraph(block, paragraphIndent: paragraphIndent);
     final prefixLength = formatted.length - body.length;
     final formattedTrailing = prefixLength + (trailingCellStart - bodyStart);
     if (formattedTrailing <= 0 || formattedTrailing >= formatted.length) {
@@ -934,6 +947,7 @@ class ReaderEpubLayout {
             background: background,
           ),
           align: _textAlign(block.style.textAlign),
+          bodyAlignment: settings.textAlignment,
           strutStyle: simulationPage
               ? _simulationStrutStyle(block, settings)
               : null,
@@ -1037,7 +1051,10 @@ class ReaderEpubLayout {
     final body = visibleParagraphBody(text);
     final bodyStart = body.isEmpty ? 0 : math.max(0, text.indexOf(body));
     final bodyEnd = bodyStart + body.length;
-    final formatted = formatParagraph(block);
+    final formatted = formatParagraph(
+      block,
+      paragraphIndent: settings.paragraphIndent,
+    );
     final prefixLength = math.max(0, formatted.length - body.length);
     final children = <InlineSpan>[];
     final blockBgArgb = block.style.backgroundColorArgb;
@@ -1169,7 +1186,7 @@ class ReaderEpubLayout {
     Color? linkColor,
     Map<int, TapGestureRecognizer>? linkRecognizers,
   }) {
-    final parts = _rowTextParts(block);
+    final parts = _rowTextParts(block, paragraphIndent: settings.paragraphIndent);
     if (parts == null) {
       return _blockText(
         _textSpan(
@@ -1181,6 +1198,7 @@ class ReaderEpubLayout {
           linkRecognizers: linkRecognizers,
         ),
         align: _textAlign(block.style.textAlign),
+        bodyAlignment: settings.textAlignment,
         strutStyle: simulationPage
             ? _simulationStrutStyle(block, settings)
             : null,
@@ -1358,6 +1376,7 @@ class ReaderEpubLayout {
   Widget _blockText(
     InlineSpan text, {
     required TextAlign align,
+    ReaderTextAlignment? bodyAlignment,
     StrutStyle? strutStyle,
   }) {
     if (align == TextAlign.start || align == TextAlign.justify) {
@@ -1365,6 +1384,7 @@ class ReaderEpubLayout {
         text,
         textScaler: textScaler,
         strutStyle: strutStyle,
+        textAlign: (bodyAlignment ?? textAlignment).textAlign,
       );
     }
     return Text.rich(
@@ -1560,6 +1580,7 @@ class _EpubLinkedTextState extends State<_EpubLinkedText> {
               linkRecognizers: _recognizers,
             ),
             align: widget.layout._textAlign(widget.block.style.textAlign),
+            bodyAlignment: widget.settings.textAlignment,
             strutStyle: widget.simulationPage
                 ? widget.layout._simulationStrutStyle(
                     widget.block,

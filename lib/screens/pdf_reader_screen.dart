@@ -78,6 +78,7 @@ class PdfReaderScreen extends StatefulWidget {
 class _PdfReaderScreenState extends State<PdfReaderScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   final _windowController = ReaderWindowController();
+  final Object _orientationOwner = Object();
   final _comfortPrefs = const PdfComfortPrefs();
   int _searchSerial = 0;
   bool _savingBookmark = false;
@@ -484,6 +485,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
         onEyeRestReminder: _handleEyeRestReminder,
       )..start();
     }
+    _syncOrientationLock(readerSettings.orientationMode);
     _syncVolumeKeyCapture();
     unawaited(_loadInitialBrightnessBaseline());
     MotionService.holdFor(const Duration(milliseconds: 320));
@@ -499,6 +501,39 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       );
     }
     _scheduleChromeAutoHide();
+  }
+
+  void _syncOrientationLock([ReaderOrientationMode? mode]) {
+    final target = mode ?? _readerSettings.orientationMode;
+    unawaited(
+      ReaderWindowController.setOrientationLock(
+        _orientationOwner,
+        ReaderOrientationLock.fromWireName(target.wireName),
+      ),
+    );
+  }
+
+  Future<void> _setOrientationMode(ReaderOrientationMode mode) async {
+    if (_readerSettings.orientationMode == mode) return;
+    final updated = _readerSettings.copyWith(orientationMode: mode);
+    setState(() => _readerSettings = updated);
+    _syncOrientationLock(mode);
+    final storage = _storage;
+    if (storage case final ReaderRepository readerRepo) {
+      try {
+        await readerRepo.saveSettings(updated);
+      } on Object catch (error, stackTrace) {
+        debugPrint('PDF orientation preference save failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+    } else if (storage case final LibraryRepository libraryRepo) {
+      try {
+        await libraryRepo.saveSettings(updated);
+      } on Object catch (error, stackTrace) {
+        debugPrint('PDF orientation preference save failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+    }
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -1595,6 +1630,43 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
                                 refreshSheet();
                               },
                             ),
+                            const SizedBox(height: 18),
+                            Text(
+                              '屏幕方向',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: colors.secondary,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            AppSegmentedControl<ReaderOrientationMode>(
+                              options: const [
+                                AppSegmentOption(
+                                  value: ReaderOrientationMode.auto,
+                                  label: '跟随系统',
+                                ),
+                                AppSegmentOption(
+                                  value: ReaderOrientationMode.portrait,
+                                  label: '锁定竖屏',
+                                ),
+                                AppSegmentOption(
+                                  value: ReaderOrientationMode.landscape,
+                                  label: '锁定横屏',
+                                ),
+                              ],
+                              value: _readerSettings.orientationMode,
+                              colors: colors,
+                              variant: AppSegmentedVariant.accent,
+                              onChanged: (mode) {
+                                unawaited(
+                                  _setOrientationMode(
+                                    mode,
+                                  ).whenComplete(refreshSheet),
+                                );
+                                refreshSheet();
+                              },
+                            ),
                             const SizedBox(height: 16),
                             DecoratedBox(
                               decoration: BoxDecoration(
@@ -2589,6 +2661,12 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       unawaited(_savePage(_currentPage));
     }
     unawaited(_setWakelock(false));
+    unawaited(
+      ReaderWindowController.setOrientationLock(
+        _orientationOwner,
+        ReaderOrientationLock.auto,
+      ),
+    );
     if (widget.book.isPrivate) {
       unawaited(ReaderWindowController.setSecure(this, false));
     }
@@ -3183,6 +3261,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       child: ReaderStatusFooter(
         colors: _statusFooterColors,
         progressText: label,
+        bookProgressFraction: _pageCount > 0
+            ? (_currentPage + 1) / _pageCount
+            : 0.0,
         horizontalPadding: math.max(16.0, contentInsets.left + 12.0),
       ),
     );

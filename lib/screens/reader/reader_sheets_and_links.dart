@@ -9,6 +9,67 @@ part of '../reader_screen.dart';
 const _footnotePreviewLimit = 600;
 
 extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
+  String? _buildTocProgressSummary() {
+    if (_book.chapters.isEmpty) return null;
+    final chapterCount = _book.chapters.length;
+    final safeChapter = _chapterIndex.clamp(0, chapterCount - 1);
+    final chapterProgress = _lastScrollSnapshot.progress.clamp(0.0, 1.0);
+    final bookFraction = ((safeChapter + chapterProgress) / chapterCount)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final bookPct = (bookFraction * 100).round().clamp(0, 100);
+    final chapterContent = _book.chapters[safeChapter].content;
+    final estimate = ReadingPaceEstimator.estimateChapter(chapterContent);
+    if (!estimate.isEmpty) {
+      return '全书 $bookPct% · 本章${estimate.chapterRemainingLabel(chapterProgress)}';
+    }
+    final chapterCounts = _wordCountController.chapterWordCounts.value;
+    if (chapterCounts != null && chapterCounts.length == chapterCount) {
+      final remainingWords = ReadingPaceEstimator.computeRemainingBookWordCount(
+        chapterWordCounts: chapterCounts,
+        currentChapterIndex: safeChapter,
+        chapterProgress: chapterProgress,
+      );
+      if (remainingWords > 0) {
+        return '全书 $bookPct% · 剩余${ReadingPaceEstimator.formatDurationMinutes(ReadingPaceEstimator.bookRemainingMinutes(remainingWords))}';
+      }
+    }
+    return '全书 $bookPct%';
+  }
+
+  QuoteCardTemplate _defaultQuoteCardTemplate() {
+    final resolvedMode = switch (_settings.theme) {
+      ReaderThemeMode.system =>
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark
+            ? ReaderThemeMode.dark
+            : ReaderThemeMode.light,
+      final concrete => concrete,
+    };
+    return switch (resolvedMode) {
+      ReaderThemeMode.sage => QuoteCardTemplate.sageLeaf,
+      ReaderThemeMode.midnight => QuoteCardTemplate.midnightInk,
+      ReaderThemeMode.dark ||
+      ReaderThemeMode.black => QuoteCardTemplate.inkNight,
+      ReaderThemeMode.warm => QuoteCardTemplate.xuanPaper,
+      ReaderThemeMode.light ||
+      ReaderThemeMode.system => QuoteCardTemplate.minimalWhite,
+    };
+  }
+
+  String? _sampleParagraphForTextPolish() {
+    if (_book.chapters.isEmpty) return null;
+    final rawContent = _currentChapter.content;
+    if (rawContent.trim().isEmpty) return null;
+    for (final rawLine in rawContent.split(RegExp(r'(?:\r\n?|\n)+'))) {
+      final trimmedRight = rawLine.trimRight();
+      if (trimmedRight.trim().isEmpty) continue;
+      final chars = trimmedRight.characters;
+      if (chars.length <= 140) return trimmedRight;
+      return '${chars.take(140)}…';
+    }
+    return null;
+  }
+
   void _showChapterList() => unawaited(_presentChapterList());
 
   Future<void> _presentChapterList() async {
@@ -17,6 +78,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       _settings.theme,
       systemBrightness: MediaQuery.platformBrightnessOf(context),
     );
+    final progressSummary = _buildTocProgressSummary();
     _beginReaderModal();
     int? selectedChapter;
     try {
@@ -45,6 +107,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
                   _wordCountController.chapterWordCounts,
               collapsedGroupIds: _collapsedTocGroupIds,
               onGroupExpansionChanged: _handleTocGroupExpansionChanged,
+              readingProgressSummary: progressSummary,
               onSelect: (index) => selectedChapter = index,
             ),
           ),
@@ -620,6 +683,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       updatedAt: now,
     );
     final colors = _readerThemeColors;
+    final initialTemplate = _defaultQuoteCardTemplate();
     _beginReaderModal();
     try {
       await showReaderQuoteCardSheet(
@@ -628,6 +692,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         bookTitle: _book.title,
         author: _book.author,
         note: previewNote,
+        initialTemplate: initialTemplate,
       );
     } finally {
       _endReaderModal();
@@ -663,6 +728,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
       case QuickNoteAction.edit:
         await _editRichNote(activeNote);
       case QuickNoteAction.quoteCard:
+        final initialTemplate = _defaultQuoteCardTemplate();
         _beginReaderModal();
         try {
           await showReaderQuoteCardSheet(
@@ -671,6 +737,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
             bookTitle: _book.title,
             author: _book.author,
             note: activeNote,
+            initialTemplate: initialTemplate,
           );
         } finally {
           _endReaderModal();
@@ -805,6 +872,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
                 bookmarks: _bookmarks,
                 colors: themeColors,
                 scrollController: scrollController,
+                defaultQuoteCardTemplate: _defaultQuoteCardTemplate(),
                 onSelectNote: (note) {
                   selectedNote = note;
                   Navigator.of(sheetContext).pop();
@@ -1244,6 +1312,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
   Future<void> _presentTextPolishSheet() async {
     if (!mounted || _readerModalOpen) return;
     final themeColors = _readerThemeColors;
+    final sampleParagraph = _sampleParagraphForTextPolish();
     _beginReaderModal();
     try {
       await showTextPolishSheet(
@@ -1251,6 +1320,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
         initialConfig: _textPolishConfig,
         colors: themeColors,
         bookTitle: _book.title,
+        sampleParagraph: sampleParagraph,
         onChanged: _applyTextPolishConfig,
       );
     } finally {
@@ -1409,7 +1479,13 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
     unawaited(_presentSearch());
   }
 
-  Future<void> _presentSearch() async {
+  Future<void> _searchInBookForSelection(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || !mounted || _readerModalOpen) return;
+    await _presentSearch(initialQuery: trimmed);
+  }
+
+  Future<void> _presentSearch({String? initialQuery}) async {
     if (!mounted || _readerModalOpen) return;
     final searchSession = _searchController.begin(_book);
     final themeColors = AppTheme.getReaderTheme(
@@ -1432,6 +1508,7 @@ extension _ReaderScreenSheetsAndLinks on _ReaderScreenState {
             heightFactor: 0.88,
             child: BookSearchSheet<BookSearchResult>(
               colors: themeColors,
+              initialQuery: initialQuery,
               onSearch: searchSession.search,
               onSelect: (result) =>
                   Navigator.of(sheetContext).pop<BookSearchResult>(result),

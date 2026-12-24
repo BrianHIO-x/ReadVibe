@@ -26,12 +26,14 @@ class ReaderJustifiedText extends StatefulWidget {
     this.textScaler,
     this.settledStyle,
     this.nearby = true,
+    this.textAlign = TextAlign.justify,
   });
 
   final InlineSpan text;
   final TextStyle? style;
   final StrutStyle? strutStyle;
   final TextScaler? textScaler;
+  final TextAlign textAlign;
 
   /// The inherited text style this text rests at. While an animated default
   /// text style is still on its way there, the lines stay unjustified, so no
@@ -84,6 +86,15 @@ class _ReaderJustifiedTextState extends State<ReaderJustifiedText> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.textAlign != TextAlign.justify) {
+      return Text.rich(
+        widget.text,
+        style: widget.style,
+        strutStyle: widget.strutStyle,
+        textScaler: widget.textScaler,
+        textAlign: widget.textAlign,
+      );
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;

@@ -41,6 +41,7 @@ class ReaderNotesHubSheet extends StatefulWidget {
     this.onPromoteBookmarkToNote,
     this.onAddNoteFromHub,
     this.runWithSystemDialog,
+    this.defaultQuoteCardTemplate,
   });
 
   final String bookTitle;
@@ -58,6 +59,7 @@ class ReaderNotesHubSheet extends StatefulWidget {
   final Future<void> Function(ReaderBookmark bookmark)? onPromoteBookmarkToNote;
   final Future<void> Function()? onAddNoteFromHub;
   final Future<T> Function<T>(Future<T> Function() action)? runWithSystemDialog;
+  final QuoteCardTemplate? defaultQuoteCardTemplate;
 
   @override
   State<ReaderNotesHubSheet> createState() => _ReaderNotesHubSheetState();
@@ -560,6 +562,7 @@ class _ReaderNotesHubSheetState extends State<ReaderNotesHubSheet> {
                 author: widget.author,
                 note: note,
                 runWithSystemDialog: widget.runWithSystemDialog,
+                initialTemplate: widget.defaultQuoteCardTemplate,
               ),
             ),
             onCopy: () => unawaited(_copySingleNote(note)),

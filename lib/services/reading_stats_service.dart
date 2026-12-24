@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,12 +13,18 @@ class ReadingStatsSummary {
     required this.streakDays,
     required this.totalMinutes,
     required this.bookMinutes,
+    this.last7DaysMinutes = const <int>[0, 0, 0, 0, 0, 0, 0],
   });
 
   final int todayMinutes;
   final int streakDays;
   final int totalMinutes;
   final int bookMinutes;
+
+  /// Daily reading minutes for the last 7 calendar days (`oldest -> today`,
+  /// length 7). Active days with `1..59` seconds report `1` minute so every
+  /// active reading day appears clearly in the 7-day rhythm bars.
+  final List<int> last7DaysMinutes;
 
   @override
   bool operator ==(Object other) {
@@ -26,18 +33,24 @@ class ReadingStatsSummary {
             other.todayMinutes == todayMinutes &&
             other.streakDays == streakDays &&
             other.totalMinutes == totalMinutes &&
-            other.bookMinutes == bookMinutes);
+            other.bookMinutes == bookMinutes &&
+            listEquals(other.last7DaysMinutes, last7DaysMinutes));
   }
 
   @override
-  int get hashCode =>
-      Object.hash(todayMinutes, streakDays, totalMinutes, bookMinutes);
+  int get hashCode => Object.hash(
+    todayMinutes,
+    streakDays,
+    totalMinutes,
+    bookMinutes,
+    Object.hashAll(last7DaysMinutes),
+  );
 
   @override
   String toString() =>
       'ReadingStatsSummary(todayMinutes: $todayMinutes, '
       'streakDays: $streakDays, totalMinutes: $totalMinutes, '
-      'bookMinutes: $bookMinutes)';
+      'bookMinutes: $bookMinutes, last7DaysMinutes: $last7DaysMinutes)';
 }
 
 /// 100% offline, [SharedPreferences]-backed quiet reading habit tracker.
@@ -112,11 +125,16 @@ class ReadingStatsService {
         ? 0
         : (payload.bookSeconds[safeBookId] ?? 0);
     final streak = computeStreakDays(payload.dailySeconds, anchor: anchor);
+    final last7DaysMinutes = computeLast7DaysMinutes(
+      payload.dailySeconds,
+      anchor: anchor,
+    );
     return ReadingStatsSummary(
       todayMinutes: todaySeconds ~/ 60,
       streakDays: streak,
       totalMinutes: payload.totalSeconds ~/ 60,
       bookMinutes: bookSeconds ~/ 60,
+      last7DaysMinutes: last7DaysMinutes,
     );
   }
 
@@ -166,6 +184,26 @@ class ReadingStatsService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_storageKey);
     });
+  }
+
+  /// Computes daily reading minutes for the 7 calendar days ending on [anchor]
+  /// (`oldest -> today`, length 7).
+  ///
+  /// Uses calendar-day stepping (`DateTime(y, m, d - offset)`) so daylight-
+  /// saving transitions never skip or duplicate a day. Active days with
+  /// `1..59` seconds report `1` minute so every reading day displays cleanly.
+  static List<int> computeLast7DaysMinutes(
+    Map<String, int> dailySeconds, {
+    required DateTime anchor,
+  }) {
+    final series = List<int>.generate(7, (index) {
+      final daysAgo = 6 - index;
+      final day = DateTime(anchor.year, anchor.month, anchor.day - daysAgo);
+      final seconds = dailySeconds[formatDateKey(day)] ?? 0;
+      if (seconds <= 0) return 0;
+      return seconds < 60 ? 1 : seconds ~/ 60;
+    }, growable: false);
+    return List<int>.unmodifiable(series);
   }
 
   /// Calculates consecutive days with active reading ending today (or ending

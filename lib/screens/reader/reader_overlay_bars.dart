@@ -214,6 +214,24 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     return 0;
   }
 
+  void _toggleDayNightTheme() {
+    HapticFeedback.selectionClick();
+    final base = _pendingSettingsApply ?? _settings;
+    final next = base.toggleDayNight(
+      systemBrightness: MediaQuery.platformBrightnessOf(context),
+    );
+    if (next == _settings) return;
+    _settingsApplyTimer?.cancel();
+    _pendingSettingsApply = null;
+    _discardPageTurnSnapshot();
+    _discardReversePageTurnSnapshot();
+    _setReaderState(() => _settings = next);
+    widget.onSettingsChanged?.call(next);
+    _applySystemBarStyle();
+    _persistSettings(next);
+    _scheduleSimulationSnapshotWarmup();
+  }
+
   Widget _buildReaderHeaderBar({
     required ReaderThemeColors themeColors,
     required double stableTopInset,
@@ -225,6 +243,11 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
     final previewTitle = _epubLayout.formatChapterTitle(
       _book.chapters[previewChapterIndex].title,
     );
+    final isDarkNow = DayNightThemeHelper.isDarkReaderTheme(
+      _settings.theme,
+      MediaQuery.platformBrightnessOf(context),
+    );
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     return Positioned(
       top: 0,
       left: 0,
@@ -309,9 +332,39 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                             ],
                           ),
                         ),
-                        // Same 48 dp the back button occupies, so the
-                        // centered chapter title keeps its position.
                         IconButton(
+                          key: const ValueKey<String>('reader-day-night-toggle'),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 44,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _toggleDayNightTheme,
+                          tooltip: isDarkNow ? '切换日间主题' : '切换夜间主题',
+                          icon: AnimatedSwitcher(
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : AppMotion.fast,
+                            switchInCurve: AppMotion.controlCurve,
+                            switchOutCurve: Curves.easeInCubic,
+                            child: Icon(
+                              isDarkNow
+                                  ? Icons.light_mode_outlined
+                                  : Icons.dark_mode_outlined,
+                              key: ValueKey<bool>(isDarkNow),
+                              color: themeColors.secondary,
+                              size: 22,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 44,
+                          ),
+                          visualDensity: VisualDensity.compact,
                           onPressed: () {
                             HapticFeedback.selectionClick();
                             _toggleBookmark();
@@ -325,9 +378,10 @@ extension _ReaderScreenOverlayBars on _ReaderScreenState {
                             inactiveIcon: Icons.bookmark_border_rounded,
                             activeColor: themeColors.accent,
                             inactiveColor: themeColors.secondary,
-                            size: 24,
+                            size: 23,
                           ),
                         ),
+                        const SizedBox(width: 4),
                       ],
                     ),
                     SizedBox(height: _headerTextGap),

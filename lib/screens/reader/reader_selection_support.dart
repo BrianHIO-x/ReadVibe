@@ -54,6 +54,9 @@ class ReaderSelectionArea extends StatefulWidget {
 
   final Future<void> Function(ReaderSelectionPayload payload)? onShareQuoteCard;
 
+  /// Opens the in-book full-text search sheet prefilled with the selected text.
+  final Future<void> Function(String query)? onSearchInBook;
+
   const ReaderSelectionArea({
     super.key,
     required this.child,
@@ -68,6 +71,7 @@ class ReaderSelectionArea extends StatefulWidget {
     this.onQuickHighlight,
     this.onAddNote,
     this.onShareQuoteCard,
+    this.onSearchInBook,
   });
 
   @override
@@ -391,6 +395,15 @@ class _ReaderSelectionAreaState extends State<ReaderSelectionArea> {
     if (handler == null || payload == null) return;
     _selectionAreaKey.currentState?.selectableRegion.clearSelection();
     await handler(payload);
+  }
+
+  Future<void> _searchInBookForSelection() async {
+    final query = _selectedContent?.plainText.trim();
+    final handler = widget.onSearchInBook;
+    ContextMenuController.removeAny();
+    _selectionAreaKey.currentState?.selectableRegion.clearSelection();
+    if (handler == null || query == null || query.isEmpty) return;
+    await handler(query);
   }
 
   Future<void> _runSystemTextAction({required bool translate}) async {
@@ -866,6 +879,9 @@ class _ReaderSelectionAreaState extends State<ReaderSelectionArea> {
             ? null
             : () => unawaited(_shareQuoteCardForSelection()),
         onCopy: () => copy.onPressed?.call(),
+        onSearchInBook: widget.onSearchInBook == null
+            ? null
+            : () => unawaited(_searchInBookForSelection()),
         onShare: share?.onPressed,
         onSelectAll: selectAll?.onPressed,
         onTranslate: () => unawaited(_runSystemTextAction(translate: true)),
