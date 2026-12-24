@@ -89,7 +89,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `StorageVaultHandler.kt` | 防卸载双模式本地守护通道 `storage_vault`。既封装默认零权限 SAF（`ACTION_OPEN_DOCUMENT_TREE`，初始 `EXTRA_INITIAL_URI` 直达 `Documents` 避开根目录限制，并在 `onPause`/`onResume` 1500 ms 宽限后清理取消/弃选挂起态），也提供可选“应用内自选目录（高级）”后端（`allFilesAccessStatus`、`requestAllFilesAccess`、`listLocalDirectories`、`createLocalDirectory`、`bindLocalDirectory`）。`content://` 与 `file://` 双后端统一执行严格路径白名单、64 KB 有界流式读写、`.tmp` 原子替换防 `(1)` 重名副本、空间配额、128 MB 写入缓冲余量及 256 MB 设备最小余量校验。 |
 | `DocExtractorHandler.kt` | 旧版 Word 提取通道 `document_parser`。经单线程执行器在后台调用 Apache POI 提取 `.doc` 正文纯文本。 |
 | `SystemTextActionHandler.kt` | 系统划词动作通道 `system_text_actions`。查询已安装并符合 AI 翻译与浏览器白名单的应用，使用显式组件启动防劫持。 |
-| `ReaderWindowHandler.kt` | 阅读窗口通道 `reader_window`。通过 AndroidX Insets API 维持 edge-to-edge 并单独控制状态栏显隐、回报挖孔与系统栏安全区、以 `FLAG_KEEP_SCREEN_ON` 取代 `wakelock_plus` 维持屏幕常亮，并动态开关 `WindowManager.LayoutParams.FLAG_SECURE` 屏蔽截屏、录屏及多任务缩略图。 |
+| `ReaderWindowHandler.kt` | 阅读窗口通道 `reader_window`。通过 AndroidX Insets API 维持 edge-to-edge 并单独控制状态栏显隐、回报挖孔与系统栏安全区、以 `FLAG_KEEP_SCREEN_ON` 取代 `wakelock_plus` 维持屏幕常亮、通过 `setOrientationLock` 桥接睡前屏幕方向锁定（`auto`/`portrait`/`landscape`），并动态开关 `WindowManager.LayoutParams.FLAG_SECURE` 屏蔽截屏、录屏及多任务缩略图。 |
 | `BookImportProbe.kt` | 选书前的轻量嗅探。只读 SAF 文件的头部与 ZIP 中央目录判别类型，安装包在复制前即被拒，复制时按字节回报进度供上层判断是否仍在推进。 |
 | `AppUpdateHandler.kt` | 更新与版本通道 `app_update`。提供已安装版本 `appVersion` 查询（取代 `package_info_plus`），并在后台执行器完成安装包校验：须位于更新缓存目录、包名与版本名一致、构建号高于当前版本、签名相同；通过后按需引导开启未知来源安装权限，或经 FileProvider 授权调起系统安装程序，校验期间重复调用返回 `UPDATE_BUSY`。 |
 | `BiometricHandler.kt` | 隐私书架的生物验证与时钟通道 `biometric`。`capabilities` 返回指纹与人脸硬件状态；`authenticate` 调起框架自带 `BiometricPrompt`（Android 11 起接受二类生物信息），点“使用密码”返回 `fallback`，串行受理验证；`clock` 返回单调运行时间、开机计数与墙钟毫秒，供 PIN 锁定倒计时校验。 |
@@ -158,11 +158,11 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `reader_bookmark.dart` | 文字书书签模型。`ReaderBookmark` 以（章节、段落、字符）三元组锚定位置并携带摘录、章内百分比与时间。`fromJson` 对损坏记录返回 null，`clampBookmarkText` 截断时不切开代理对，`sortedReaderBookmarks` 按正文顺序排列，上限 500 条/本。 |
 | `reader_note.dart` | 全新可视化高亮与富文本笔记模型。定义五种色标（`NoteColor`）、四种划线样式（`NoteStyle`：荧光/直线/波浪/虚线）与五种分类（`NoteCategory`），规范化自定义标签、字符截断、正文顺序/时间排序及 Markdown 导出格式。 |
 | `book_content_revision.dart` | 正文修订号与冲突类型。`readContentRevision` 归一化持久化的修订号（旧书从零开始），`BookEditConflict` 表示保存时正文已被其他改动推进。 |
-| `reader_settings.dart` | 阅读设置与进度模型。`ReaderSettings`（schema v8）涵盖字号、行高、七套主题（含 `sage` 豆沙绿与 `midnight` 墨蓝）、粗细、字体、页边距、段距、阅读模式、四档舒适预设（`ReadingComfortPreset`）、音量键翻页、单手翻页手感（`OneHandedTapMode`）、底部微状态栏、左边缘调亮、深夜压暗、暖光护眼、定时歇眼提醒、自动滚屏速率、书架续读头卡、自动检查更新与冷启动续读开关；`ReadingProgress` 保存章节进度、偏移与逐章快照；`PdfReadingProgress` 与 `PdfDisplayTheme` 独立于章节体系。 |
+| `reader_settings.dart` | 阅读设置与进度模型。`ReaderSettings`（schema v9）涵盖字号、行高、七套主题（含 `sage` 豆沙绿与 `midnight` 墨蓝）及日夜主题记忆（`lastLightTheme`/`lastDarkTheme`）、粗细、字体、页边距、段距、段首缩进（`paragraphIndent`）、对齐方式（`textAlignment`）、屏幕方向锁定（`orientationMode`）、专注阅读行尺开关与高度（`focusRulerEnabled`/`focusRulerHeight`）、阅读模式、四档舒适预设（`ReadingComfortPreset`）、音量键翻页、单手翻页手感（`OneHandedTapMode`）、底部微状态栏、左边缘调亮、深夜压暗、暖光护眼、定时歇眼提醒、自动滚屏速率、书架续读头卡、自动检查更新与冷启动续读开关；`ReadingProgress` 保存章节进度、偏移与逐章快照；`PdfReadingProgress` 与 `PdfDisplayTheme` 独立于章节体系。 |
 | `reading_paragraph.dart` | 阅读与搜索共用的段落投影。`readingParagraphs()` 统一纯文本与 EPUB 富文本两种章节为相同顺序的可见段落流；`ReadingParagraph` 携带正文与首行缩进前缀，`visibleParagraphBody()` 清理段首空隙；`contentOffsetForReadingParagraph()` 按顺序回查段落正文，把阅读坐标折回 `Chapter.content` 的字符偏移，供编辑器定位阅读行。禁止依赖 IO 与 Flutter。 |
 | `search_match.dart` | 搜索结果展示契约。`SearchMatch` 接口约定标题、片段、命中文本与高亮区间，`BookSearchResult`（章节坐标）与 `PdfTextSearchResult`（页码坐标，可标 OCR）各自实现；`maxDocumentSearchResults = 500` 为统一上限，供搜索面板直接渲染。 |
 
-| `library_filter.dart` | 书架筛选枚举 `ShelfFilter`（全部/最近/未读/四种格式）及中文标签扩展。 |
+| `library_filter.dart` | 书架筛选枚举 `ShelfFilter`（全部/最近/未读/格式）、视图模式枚举 `ShelfViewMode`（封面网格/舒展列表）及五向排序枚举 `ShelfSortOrder`（最近阅读/自定义顺序/最近导入/书名/阅读进度）与中文标签扩展。 |
 | `reader_launch_args.dart` | 书架开书时的路由参数。携带 `Book`、封面截图 `ui.Image` 与书卡在屏幕上的 `Rect`，供开页过渡做共享元素动画。 |
 | `release_notes_markdown.dart` | 纯 Dart 更新说明 Markdown 解析器与文本模型。将 GitHub Releases 说明解析为标题、段落、多级/任务列表、引用与 GitHub Alert、围栏代码块、表格、分隔线及 SHA-256 校验和等块级与行内片段结构，屏蔽未解析标记裸露并保护下划线标识符与 `<占位符>`。 |
 
@@ -190,7 +190,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `reader_search_controller.dart` | 书内搜索会话管理。保证同一时刻只有一个后台搜索会话，切换关键词即释放旧会话。 |
 | `reader_selection_controller.dart` | 文字选区共享状态。以三个 `ValueNotifier`（激活、拖动中、被模态阻断）在阅读页、滚动位置与 SelectionArea 之间广播选区状态。 |
 | `reader_word_count_controller.dart` | 阅读页字数状态。初始化时采用书籍已存字数，需要时后台重算逐章字数并持久化；以代数拒绝过期结果，暴露 `wordCount` 与 `chapterWordCounts` 两个监听器供目录与页脚消费。 |
-| `reader_window_controller.dart` | 文字与 PDF 阅读及隐私书架共用的窗口协调器。串行提交状态栏显示请求、读取物理摄像头和系统栏 Insets、同步屏幕常亮 `setKeepScreenOn`，并通过按持有者引用的 `setSecure(owner, enabled)` 协调隐私书架与隐私阅读页动态开关原生 `FLAG_SECURE`。原生对应 `ReaderWindowHandler.kt`。 |
+| `reader_window_controller.dart` | 文字与 PDF 阅读及隐私书架共用的窗口协调器。串行提交状态栏显示请求、读取物理摄像头和系统栏 Insets、同步屏幕常亮 `setKeepScreenOn`，并通过按持有者引用的 `setSecure(owner, enabled)` 与 `setOrientationLock(owner, mode)` 分别协调 `FLAG_SECURE` 及睡前屏幕方向锁定与退出自动恢复。原生对应 `ReaderWindowHandler.kt`。 |
 
 ### lib/services/
 
@@ -224,7 +224,9 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `mobi/kindle_binary_reader.dart` | 纯 Dart Kindle 容器与压缩引擎。支持 `<264B` 短头、PalmDOC LZ77、HUFF/CDIC 递归解压、多记录 `INDX`/`TAGX`、KF8 `FDST`/`SKEL`/`FRAG` 拼接与 `TEXtREAd`。 |
 | `pdf_import_service.dart` | PDF 导入。校验文件后存入私有 pdf 目录，经渲染网关获取页数；仅权限加密（空用户密码）自动本地解锁，真密码保护时抛出 `PdfPasswordRequiredException` 由上层索取密码；失败清理副本。 |
 | `reader_ergonomics_service.dart` | `com.readvibe.app/reader_ergonomics` 通道的可注入 Dart 封装。管理窗口亮度覆写、本机电量查询与音量键翻页流。 |
-| `reading_stats_service.dart` | 纯本地离线阅读习惯统计与前台会话计时器（`ReadingStatsService`、`ReadingSessionTracker`）。维护 90 天按日阅读秒数、单书与累计时长、连续天数计算、闲置/切后台暂停落盘及定时歇眼提醒。 |
+| `reading_stats_service.dart` | 纯本地离线阅读习惯统计与前台会话计时器（`ReadingStatsService`、`ReadingSessionTracker`）。维护 90 天按日阅读秒数、近 7 天每日分钟序列（`last7DaysMinutes`）、单书与累计时长、连续天数计算、闲置/切后台暂停落盘及定时歇眼提醒。 |
+| `reading_pace_estimator.dart` | 纯本地零外部依赖阅读时长估算与日夜主题记忆助手（`ReadingPaceEstimator`、`DayNightThemeHelper`），按 CJK 450 字/分与拉丁 220 词/分估算本章及全书剩余时长。 |
+| `shelf_view_prefs.dart` | 书架视图模式与五向排序持久化存储（`ShelfViewPrefs`）以及无副作用稳定排序函数 `sortShelfBooks`、统一进度换算 `computeShelfBookProgress`。 |
 | `text_polish_service.dart` | 本地非破坏性阅读净化引擎（`TextPolishConfig`、`TextReplaceRule`、`TextPolishService`）。在渲染时内存执行广告/网址行过滤、多余空行规整、中文半角标点修正与普通/正则替换屏蔽，绝不改写原始文件。 |
 | `pdf_comfort_prefs.dart` | 按书持久化 PDF 自动裁白边与连续纵向滚动偏好的轻量存储服务。 |
 | `pdf_renderer_service.dart` | PDF 平台网关。定义 `PdfRendererGateway`、`PdfContentBoundsGateway` 抽象与数据类（搜索结果、大纲项、批注、正文边界），`PlatformPdfRendererGateway` 注入到阅读页；`PdfRendererService` 静态封装 `com.readvibe.app/pdf_renderer` 通道的全部渲染、区域切片、内容边界探测、搜索、大纲、批注、解锁、OCR、单页文字层提取与缓存清理调用。 |
@@ -268,26 +270,30 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `app_switch.dart` | 真实弹簧物理液态开关组件（`AppSwitch`、`AppSwitchTile`）。由 `SpringSimulation` 驱动，支持轻触切换与左右跟手拖拽切换，圆钮随运动速度与按压动态液态拉伸并伴随轨道颜色实时插值与触觉刻度。 |
 | `pressable_scale.dart` | 保底弹簧按压反馈。用 `Listener` 监听原始指针事件并由 `AnimationController` + `SpringSimulation` 驱动，确保即便是极短轻触也能完整压下并弹性回弹，且不劫持内部点击手势。 |
 | `side_drawer.dart` | 左侧滑出抽屉。`showSideDrawer` 推入自绘遮罩的弹出路由：拖动时面板与手指 1:1 同步，遮罩透明度由同一拖动量换算；松手时速度超过 200 像素/秒按方向决定，否则拖过四成宽度才关闭；关闭从松手位置接着滑出，未关闭则以临界阻尼弹簧带着松手速度回位，回位途中可以再次抓住。书架全局设置使用它。 |
-| `book_card.dart` | 书架书卡。封面区域复现背景书脊与渐变遮罩（三明治分层供开书动画采样），显示封面图或首字占位；以章节进度与章内进度折算整体百分比，PDF 显示页数口径；可用性受损时角标提示丢失原因；支持 `selectionMode` 多选状态，在封面叠层边缘描边并在右下角绘制圆点勾选徽标（不改变 `paintedHeight` 高度计算）；语义化拼接无障碍标签。 |
-| `chapter_list.dart` | 全屏目录面板。列表底部按系统手势条高度补白，章节行可滚动至手势条之下。`_TocDirectory` 把章节组织为两级卷目录（卷标题聚合、导语类与卷间散章分区），无卷则退化为平铺列表；卷头为 pinned 固定头可折叠并回传展开状态；行尾显示逐章字数（监听 `chapterWordCounts`）；章节行与卷头都使用固定行高，并随系统字号同步增大。目录行采用较小的字号和收窄的边距，从而给标题留出更多宽度。打开目录或点“回到当前章”时，当前章节会按行高算出精确位置并置顶显示。当前章位于展开的卷内时，置顶位置会让出固定卷头的高度。 |
+| `book_card.dart` | 书架网格书卡。复用 `EditorialBookCover` 为无封面书呈现莫兰迪双色编辑部排版封面，支持封面图、章节/页数进度折算、可用性角标与多选勾选徽标（不改变 `paintedHeight` 高度计算）。 |
+| `book_cover_art.dart` | 书架无封面书莫兰迪编辑部排版封面（`EditorialBookCover`、`EditorialCoverPalette`）。8 套亮/暗双模 WCAG AA+ 莫兰迪纸面色板，按书名确定性哈希着色，供书卡、舒展列表与续读头卡共用。 |
+| `book_list_tile.dart` | 书架舒展列表行组件（`BookListTile`）。复用 `EditorialBookCover` 与 `GlobalObjectKey('book-cover-source-${book.id}')` 保证开书共享过渡，展示作者、格式标签、章节/页数、字数、相对阅读时间、横向进度条与多选态。 |
+| `chapter_list.dart` | 全屏目录面板。支持顶部全书进度百分比与本章预计剩余时长副标题、正序/倒序一键切换（带当前章强调竖条指示与精准定位）、分卷折叠与按需构建；行尾显示逐章字数。 |
 | `chapter_editor_sheet.dart` | 章节编辑器。顶栏由关闭键、章节标题输入框、查找替换开关与保存按钮组成；正文框不自动聚焦，打开时按 `initialAnchorOffset` 把阅读所在行钉到视口顶部（读取 `RenderEditable` 的光标矩形，天然对齐整行）；查找替换面板在当前章内定位匹配，`_FindHighlightController` 直接在文本跨度上着色，因此未聚焦也能看到命中，支持上一个、下一个、单次替换与全部替换（上限 500 处）；深度处理 Android 系统栏：键盘弹出时恢复编辑区、路由非当前或退后台时暂停，并以 1.1 秒延时重试恢复；富文本章节保存前弹确认（本章转纯文本）；脏内容关闭时询问放弃；保存失败原样展示错误。 |
 | `reader_note_composer_sheet.dart` | 富文本笔记编撰面板。支持配置五色高亮、四种划线样式、五种笔记分类、自定义标签及 8,000 字想法输入。 |
 | `reader_note_quick_sheet.dart` | 正文划线轻触快速面板。原地切换颜色或线型样式、删除、复制、生成金句卡或打开完整编撰面板。 |
-| `reader_notes_hub_sheet.dart` | 阅读页综合“笔记与书签”面板。三分栏检索过滤（全部/批注/书签、颜色、分类、排序），支持直接新增笔记、导出 Markdown 与生成金句卡。 |
-| `reader_quote_card_sheet.dart` | 高清金句卡片工作室。提供宣纸书笺、墨韵深夜、素雅留白与典藏色卡四种模版及细节开关，导出高分辨率 `.png` 图片或复制纯文本。 |
+| `reader_notes_hub_sheet.dart` | 阅读页综合“笔记与书签”面板。三分栏检索过滤（全部/批注/书签、颜色、分类、排序），支持左滑删除（附撤销提示）、直接新增笔记、导出 Markdown 与主题匹配金句卡。 |
+| `reader_quote_card_sheet.dart` | 高清金句卡片工作室。提供宣纸书笺、豆沙青笺、素雅留白、典藏色卡、墨韵深夜与墨蓝星夜六种版式（自动按当前阅读主题预选）与三档字号及细节开关，导出高分辨率 `.png` 图片或复制纯文本。 |
 | `reader_note_card.dart` | 笔记列表卡片通用组件。展示颜色边条、分类标签、摘录原文、用户想法、自定义 `#标签` 与快捷操作栏，在单书面板与跨书笔记本共用。 |
-| `reader_selection_toolbar.dart` | 自绘选区悬浮工具栏。支持弹簧锚点弹出与选区拖拽平滑跟随、五色荧光按压回弹、四类划线样式弹簧滑动指示胶囊、写笔记、金句卡、复制、翻译、搜索、分享与全选。 |
+| `reader_selection_toolbar.dart` | 自绘选区悬浮工具栏。支持弹簧锚点弹出与选区拖拽平滑跟随、五色荧光按压回弹、四类划线样式弹簧滑动指示胶囊、写笔记、复制、一键“书内搜”、金句卡、翻译、网页搜、分享与全选。 |
+| `pdf_page_grid_sheet.dart` | PDF 可视化缩略图页码总览面板（`PdfPageGridSheet`）。支持 3/4/5 列响应式缩略图网格、有界 2 并发按需渲染、全部/书签/笔记筛选胶囊、书签/笔记角标与当前页高亮聚焦。 |
 | `pdf_page_text_sheet.dart` | PDF 单页文字面板。把文字层或 OCR 结果放入可选区面板，除复制、分享与系统文字动作外新增直达“写笔记”。 |
-| `book_search_sheet.dart` | 书内搜索面板。泛型绑定 `SearchMatch`，防重复提交与过期回包（串号丢弃）；按命中区间绘制加粗高亮片段；结果为空、尚未搜索或出错分态展示，达上限提示缩小关键词。 |
-| `reader_settings_sheet.dart` | 紧凑三栏阅读设置底栏（排版/翻页/护眼，上限 58% 屏高保留正文预览）。整合四档舒适预设、字号/行高步进与快选、行内字体区、排版净化入口、单手翻页手感、音量键翻页、左边缘调亮、自动滚屏入口、七色纸面主题横向色块、亮度滑轨、深夜压暗、暖光滤镜、底部微状态栏与歇眼提醒。 |
+| `book_search_sheet.dart` | 书内搜索面板。泛型绑定 `SearchMatch`，支持 `initialQuery` 预填并自动发起检索（供长按选区一键“书内搜”使用），防重复提交与过期回包；按命中区间绘制加粗高亮片段。 |
+| `reader_settings_sheet.dart` | 紧凑三栏阅读设置底栏（排版/翻页/护眼，上限 58% 屏高保留正文预览）。整合四档舒适预设、字号/行高步进与快选、行内字体区、段首缩进与对齐方式、排版净化入口、单手翻页手感、屏幕方向锁定、音量键翻页、左边缘调亮、自动滚屏入口、七色纸面主题横向色块、专注阅读行尺开关与高度调节、亮度滑轨、深夜压暗、暖光滤镜、底部微状态栏与歇眼提醒。 |
 | `font_settings_section.dart` | 精简字体选择区。基于 `AppSegmentedControl` 的系统/宋体/楷体/导入四选一弹簧滑块，行内提供 `+ 导入` / `更换` 胶囊触发本地字体导入。 |
-| `global_settings_sheet.dart` | 全局设置侧栏（书架左上角打开）。顶部展示纯本地“阅读时光”摘要卡片，“阅读体验”收纳书架续读头卡与冷启动恢复开关，整合隐私书架、读书笔记、数据安全与备份、字体区、折叠式 `StorageUsageSection`、外部应用重置、更新与开源许可。 |
-| `shelf_continue_card.dart` | 书架顶部“继续阅读”编排头卡。展示最近阅读书籍微型封面、进度条、今日阅读时长徽标、一键“继续”胶囊与关闭隐藏按钮。 |
-| `reader_status_footer.dart` | 沉浸阅读底部微状态栏。以 10.5sp 等宽数字安静展示章节/页码进度、按分钟对齐时钟及矢量微电量图标（零指针拦截）。 |
-| `reader_auto_scroll_bar.dart` | 自动滚屏弹簧悬浮胶囊控制栏。提供加减速、速度读数（轻触重置 1.0×）、暂停/继续与关闭，零毛玻璃。 |
+| `global_settings_sheet.dart` | 全局设置侧栏（书架左上角打开）。顶部展示纯本地“阅读时光”摘要卡片（含近 7 天阅读节律微柱图），“阅读体验”收纳书架续读头卡与冷启动恢复开关，整合隐私书架、读书笔记、数据安全与备份、字体区、折叠式 `StorageUsageSection`、外部应用重置、更新与开源许可。 |
+| `shelf_continue_card.dart` | 书架顶部“继续阅读”编排头卡。复用 `EditorialBookCover` 展示最近阅读书籍微型封面、进度条、今日阅读时长徽标、一键“继续”胶囊与关闭隐藏按钮。 |
+| `reader_focus_ruler.dart` | 纯视觉零模糊专注阅读行尺（`ReaderFocusRulerOverlay`）。上下柔和遮幕与 0.6dp 细线框定阅读行带，仅右侧 `26×44dp` 微拖块接收垂直拖拽，正文点击/滚动/选区零拦截。 |
+| `reader_status_footer.dart` | 沉浸阅读底部微状态栏。以 10.5sp 等宽数字安静展示章节/页码进度、按分钟对齐时钟、矢量微电量图标以及底部 1.5dp 全书进度细线（零指针拦截）。 |
+| `reader_auto_scroll_bar.dart` | 自动滚屏弹簧悬浮控制栏。支持单行展开与点击收起为迷你速率胶囊、加减速、速度读数（轻触重置 1.0×）、暂停/继续与关闭，零毛玻璃。 |
 | `reader_brightness_overlay.dart` | 零 `saveLayer` / 零模糊的 `ReaderEyeShieldOverlay`（单通道预合成深夜压暗与暖光护眼滤镜）及左边缘调亮瞬态胶囊 `ReaderBrightnessHud`。 |
-| `reader_jump_back_pill.dart` | 非线性跳转后浮现的弹簧返回/前进重做胶囊，自动避让底栏与状态条。 |
-| `text_polish_sheet.dart` | 本地非破坏性「阅读净化与排版清洗」底栏。管理广告过滤、空行规整、中文标点修正与自定义普通/正则替换屏蔽规则。 |
+| `reader_jump_back_pill.dart` | 非线性跳转后浮现的弹簧返回/前进重做胶囊，带细线倒计时与水平轻滑关闭，自动避让底栏与状态条。 |
+| `text_polish_sheet.dart` | 本地非破坏性「阅读净化与排版清洗」底栏。基于当前章节首段提供实时前后对比预览卡片，管理广告过滤、空行规整、中文标点修正与自定义普通/正则替换屏蔽规则。 |
 | `library_backup_sheet.dart` | 便携压缩包 (`.zip`) 导出与非破坏性合并恢复交互面板。 |
 | `data_safety_sheet.dart` | 数据安全与备份统一面板。以平滑分段页签整合“防卸载守护目录”（支持系统 SAF 直达 `Documents` 与“应用内自选目录（高级）”双绑定模式、状态看板、配额选择、增量同步、核验清理、解绑清空与一键恢复）与“便携压缩包 (.zip)”。 |
 | `vault_directory_picker_sheet.dart` | 主题化应用内守护目录浏览器（高级模式）。按需引导开启“管理所有文件”权限，提供 `Documents` / `Download` / 内部存储快捷跳转、面包含已有 `ReadVibe_Vault` 备份徽标、安全新建子文件夹及一键选中绑定。 |
@@ -295,7 +301,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `library_group_bar.dart` | 书架分组筛选与管理控件。包含水平分组胶囊栏 `LibraryGroupBar`（支持尾部 `onClose` 收起按钮）、自定义分组管理面板 `showShelfGroupManagerSheet`（新建/重命名/删除）及单本与三态批量分配面板 `showAssignBookGroupsSheet`。 |
 | `library_reorder_grid.dart` | 书架网格展示、拖动排序视图与固定视口物理边界 `PinnedShelfScrollPhysics`。 |
 | `private_shelf_sheets.dart` | 隐私书架的交互面板。`_PinSheet` 自绘 6 位圆角密码格与数字键盘，支持逐位弹簧跃动、错码红闪阻尼微震与校验通过时的左到右绿色波浪级联确认及锁标形变；由于键盘是自绘的，系统输入法接触不到密码。`unlockPrivateShelf` 先调起默认的生物验证，失败或取消后再显示密码键盘。忘记密码的时候，已开启的生物验证可以用来重设密码；两种验证都没开启时由调用方清空隐私书架。`showPrivateShelfSettings` 负责开关指纹和人脸、选择默认方式、修改密码与关闭隐私书架。 |
-| `library_search_controls.dart` | 书架搜索与筛选用控件。`LibraryFilterButton` 弹出筛选菜单（支持格式与状态筛选、`显示/隐藏分组栏`切换与直选自定义分组，当前项打勾，菜单右缘与书架网格右边线对齐）；`LibrarySearchControls` 组合圆角搜索框（可清除）与激活筛选 `InputChip`。 |
+| `library_search_controls.dart` | 书架搜索与统一视图/排序/筛选控件。`LibraryFilterButton` 弹出合并菜单（封面网格/舒展列表切换、五向智能排序、状态与格式筛选、`显示/隐藏分组栏`与直选自定义分组，菜单右缘与书架右边线对齐）；`LibrarySearchControls` 组合圆角搜索框（可清除）与激活筛选 `InputChip`。 |
 | `release_notes_view.dart` | 更新说明结构化渲染组件。基于 `release_notes_markdown.dart` 的解析节点与 `AppOverlayTheme` 浅/暖/深/纯黑主题配色渲染标题竖条、行内代码微底色、悬挂缩进列表、引用/Alert、水平可滚代码块与表格及底部 SHA-256 校验框。 |
 | `app_update_dialog.dart` | 新版本对话框。缓存解析后的更新说明节点并用随主题着色的 `RawScrollbar` 与可滚动视口通过 `ReleaseNotesView` 渲染，展示安装包体积，一个按钮串起下载、校验与调起安装三步；测速阶段显示不定进度条，下载中显示线路、百分比与实时速率且可随时取消；下载成功后失败重试不再重复下载，安装权限缺失时提示去系统设置开启后直接重试。 |
 
