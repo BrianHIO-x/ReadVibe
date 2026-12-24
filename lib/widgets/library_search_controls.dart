@@ -10,6 +10,18 @@ sealed class _FilterMenuAction {
   const _FilterMenuAction();
 }
 
+final class _SelectViewModeAction extends _FilterMenuAction {
+  const _SelectViewModeAction(this.viewMode);
+
+  final ShelfViewMode viewMode;
+}
+
+final class _SelectSortOrderAction extends _FilterMenuAction {
+  const _SelectSortOrderAction(this.sortOrder);
+
+  final ShelfSortOrder sortOrder;
+}
+
 final class _SelectShelfFilter extends _FilterMenuAction {
   const _SelectShelfFilter(this.filter);
 
@@ -37,6 +49,10 @@ class LibraryFilterButton extends StatelessWidget {
     this.groupBarVisible = false,
     this.onToggleGroupBar,
     this.onGroupSelected,
+    this.viewMode = ShelfViewMode.grid,
+    this.onViewModeChanged,
+    this.sortOrder = ShelfSortOrder.custom,
+    this.onSortOrderChanged,
   });
 
   final ShelfFilter filter;
@@ -47,16 +63,72 @@ class LibraryFilterButton extends StatelessWidget {
   final bool groupBarVisible;
   final VoidCallback? onToggleGroupBar;
   final ValueChanged<String>? onGroupSelected;
+  final ShelfViewMode viewMode;
+  final ValueChanged<ShelfViewMode>? onViewModeChanged;
+  final ShelfSortOrder sortOrder;
+  final ValueChanged<ShelfSortOrder>? onSortOrderChanged;
 
   @override
   Widget build(BuildContext context) {
+    final hasViewSection = onViewModeChanged != null;
+    final hasSortSection = onSortOrderChanged != null;
+    final hasAtelierControls = hasViewSection || hasSortSection;
     final groupBarActive = groupBarVisible || selectedGroup != null;
-    final hasActive = filter != ShelfFilter.all || groupBarActive;
+    final sortActive = hasSortSection && sortOrder != ShelfSortOrder.custom;
+    final hasActive = filter != ShelfFilter.all || groupBarActive || sortActive;
+
+    final entries = <AppMenuEntry<_FilterMenuAction>>[
+      if (hasViewSection)
+        for (final mode in ShelfViewMode.values)
+          AppMenuEntry(
+            value: _SelectViewModeAction(mode),
+            label: mode.label,
+            icon: mode.icon,
+            selected: mode == viewMode,
+          ),
+      if (hasSortSection)
+        for (var i = 0; i < ShelfSortOrder.values.length; i++)
+          AppMenuEntry(
+            value: _SelectSortOrderAction(ShelfSortOrder.values[i]),
+            label: '排序 · ${ShelfSortOrder.values[i].label}',
+            icon: ShelfSortOrder.values[i].icon,
+            selected: ShelfSortOrder.values[i] == sortOrder,
+            dividerBefore: i == 0 && hasViewSection,
+          ),
+      for (var i = 0; i < ShelfFilter.values.length; i++)
+        AppMenuEntry(
+          value: _SelectShelfFilter(ShelfFilter.values[i]),
+          label: ShelfFilter.values[i].label,
+          selected: ShelfFilter.values[i] == filter,
+          dividerBefore: i == 0 && hasAtelierControls,
+        ),
+      if (onToggleGroupBar != null)
+        AppMenuEntry(
+          value: const _ToggleGroupBarAction(),
+          label: groupBarActive ? '隐藏分组栏' : '显示分组栏',
+          icon: Icons.label_outline_rounded,
+          selected: groupBarActive,
+          dividerBefore: true,
+        ),
+      if (onGroupSelected != null)
+        for (final group in groups)
+          AppMenuEntry(
+            value: _SelectGroupAction(group),
+            label: group,
+            icon: Icons.folder_outlined,
+            selected: selectedGroup == group,
+          ),
+    ];
+
     return AppPopupMenuButton<_FilterMenuAction>(
       colors: colors,
-      tooltip: '筛选书架',
+      tooltip: hasAtelierControls ? '视图与筛选' : '筛选书架',
       onSelected: (action) {
         switch (action) {
+          case _SelectViewModeAction(:final viewMode):
+            onViewModeChanged?.call(viewMode);
+          case _SelectSortOrderAction(:final sortOrder):
+            onSortOrderChanged?.call(sortOrder);
           case _SelectShelfFilter(:final filter):
             onSelected(filter);
           case _ToggleGroupBarAction():
@@ -70,33 +142,12 @@ class LibraryFilterButton extends StatelessWidget {
       menuRightInset:
           MediaQuery.viewPaddingOf(context).right + AppSpacing.md,
       icon: Icon(
-        hasActive ? Icons.filter_list_alt : Icons.filter_list_rounded,
+        hasAtelierControls
+            ? Icons.tune_rounded
+            : (hasActive ? Icons.filter_list_alt : Icons.filter_list_rounded),
         color: hasActive ? colors.accent : colors.secondary,
       ),
-      entries: [
-        for (final choice in ShelfFilter.values)
-          AppMenuEntry(
-            value: _SelectShelfFilter(choice),
-            label: choice.label,
-            selected: choice == filter,
-          ),
-        if (onToggleGroupBar != null)
-          AppMenuEntry(
-            value: const _ToggleGroupBarAction(),
-            label: groupBarActive ? '隐藏分组栏' : '显示分组栏',
-            icon: Icons.label_outline_rounded,
-            selected: groupBarActive,
-            dividerBefore: true,
-          ),
-        if (onGroupSelected != null)
-          for (final group in groups)
-            AppMenuEntry(
-              value: _SelectGroupAction(group),
-              label: group,
-              icon: Icons.folder_outlined,
-              selected: selectedGroup == group,
-            ),
-      ],
+      entries: entries,
     );
   }
 }

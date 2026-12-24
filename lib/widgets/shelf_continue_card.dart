@@ -10,6 +10,7 @@ import '../theme/app_motion.dart';
 import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'book_cover_art.dart';
 import 'pressable_scale.dart';
 
 /// Editorial, single-glance "继续阅读" hero resume card for the top of the
@@ -370,9 +371,14 @@ class _ShelfContinueCardState extends State<ShelfContinueCard> {
     required bool showCoverImage,
   }) {
     final coverBg = isDark ? const Color(0xFF282421) : AppTheme.surfaceWarm;
-    final spineTint = isDark
-        ? Colors.black.withValues(alpha: 0.20)
-        : Colors.black.withValues(alpha: 0.06);
+    Widget buildEditorialFace() => EditorialBookCover(
+      title: book.title,
+      author: book.author,
+      formatLabel: book.format.name.toUpperCase(),
+      colors: colors,
+      compact: true,
+      borderRadius: AppRadius.sm,
+    );
 
     return Container(
       width: 50,
@@ -400,80 +406,10 @@ class _ShelfContinueCardState extends State<ShelfContinueCard> {
               filterQuality: FilterQuality.medium,
               errorBuilder: (_, _, _) {
                 _handleCoverError();
-                return _buildTypographyCoverFace(book, colors, spineTint);
+                return buildEditorialFace();
               },
             )
-          : _buildTypographyCoverFace(book, colors, spineTint),
-    );
-  }
-
-  Widget _buildTypographyCoverFace(
-    Book book,
-    ReaderThemeColors colors,
-    Color spineTint,
-  ) {
-    return MediaQuery.withNoTextScaling(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: 5,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [spineTint, Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(7, 6, 5, 5),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 14,
-                  height: 2,
-                  decoration: BoxDecoration(
-                    color: colors.accent,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Expanded(
-                  child: Text(
-                    book.title,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'Georgia',
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w600,
-                      color: colors.text,
-                      height: 1.2,
-                    ),
-                  ),
-                ),
-                Text(
-                  book.format.name.toUpperCase(),
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 7.5,
-                    fontWeight: FontWeight.w700,
-                    color: colors.secondary,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+          : buildEditorialFace(),
     );
   }
 

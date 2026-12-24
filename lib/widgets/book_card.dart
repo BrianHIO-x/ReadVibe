@@ -5,12 +5,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_motion.dart';
+import '../theme/app_overlay_theme.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_spacing.dart';
 import '../models/book.dart';
 import '../models/reader_settings.dart';
 import '../services/word_count_service.dart';
 import 'app_micro_interactions.dart';
+import 'book_cover_art.dart';
 import 'pressable_scale.dart';
 
 /// A book card displayed on the library shelf
@@ -130,14 +132,11 @@ class _BookCardState extends State<BookCard> {
           ReaderThemeMode.system,
           systemBrightness: MediaQuery.platformBrightnessOf(context),
         );
-    final isDark = palette.background.computeLuminance() < 0.28;
+    final isDark = AppOverlayTheme.isDark(palette);
     final coverColor = isDark ? const Color(0xFF2A2623) : AppTheme.surfaceWarm;
     final coverShadow = isDark
         ? Colors.black.withValues(alpha: 0.24)
         : palette.text.withValues(alpha: 0.08);
-    final spineShadow = isDark
-        ? Colors.black.withValues(alpha: 0.16)
-        : Colors.black.withValues(alpha: 0.06);
     final coverPath = book.coverImagePath;
     final showCoverImage = importedResourceExists(coverPath) && !_coverFailed;
     final totalChapters = book.chapterCount;
@@ -170,9 +169,13 @@ class _BookCardState extends State<BookCard> {
         ? 'PDF 原版页面'
         : formatBookWordCount(book.wordCount);
     final availabilityLabel = availability.label;
-    final availabilityColor = availability.blocksOpening
-        ? const Color(0xFFC84B46)
-        : const Color(0xFFC17A24);
+    final availabilityBadgeColor = availability.blocksOpening
+        ? const Color(0xFFB04545)
+        : const Color(0xFF9A5B13);
+    final availabilityStatusColor = availability.blocksOpening
+        ? AppOverlayTheme.danger(palette)
+        : (isDark ? const Color(0xFFE5B167) : const Color(0xFF9A5B13));
+    final onAccent = AppOverlayTheme.onAccent(palette);
     // A book with a cover carries its title on the card face only when the
     // cover cannot be drawn. Otherwise the line under the cover names it, so a
     // title-less piece of cover art is still identifiable in the grid.
@@ -193,7 +196,7 @@ class _BookCardState extends State<BookCard> {
         : availabilityLabel;
     final statusColor = availabilityLabel.isEmpty
         ? palette.secondary
-        : availabilityColor;
+        : availabilityStatusColor;
     final semanticsStatus = availabilityLabel.isEmpty
         ? wordCountLine
         : availabilityLabel;
@@ -241,17 +244,15 @@ class _BookCardState extends State<BookCard> {
                         aspectRatio: BookCard._coverAspectRatio,
                         child: Stack(
                           children: [
-                            // 1. Background block. Colour/border/shadow only.
-                            //    The reader route samples this cover's Rect and
-                            //    image snapshot, then performs the visible
-                            //    shared-element/page-opening choreography.
+                            // 1. Background block & shadow. The reader route
+                            //    samples this cover's Rect and image snapshot,
+                            //    then performs the shared-element opening.
                             Container(
                               decoration: BoxDecoration(
                                 color: coverColor,
                                 borderRadius: BorderRadius.circular(
                                   AppRadius.md,
                                 ),
-                                border: Border.all(color: palette.border),
                                 boxShadow: [
                                   BoxShadow(
                                     color: coverShadow,
@@ -261,32 +262,9 @@ class _BookCardState extends State<BookCard> {
                                 ],
                               ),
                             ),
-                            // 2. Spine shadow — a narrow gradient hugging the
-                            //    left edge to suggest the thickness of a bound
-                            //    book. A real cover paints over it.
-                            Positioned(
-                              left: 0,
-                              top: 0,
-                              bottom: 0,
-                              width: 7,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  borderRadius: const BorderRadius.only(
-                                    topLeft: Radius.circular(AppRadius.md),
-                                    bottomLeft: Radius.circular(AppRadius.md),
-                                  ),
-                                  gradient: LinearGradient(
-                                    begin: Alignment.centerLeft,
-                                    end: Alignment.centerRight,
-                                    colors: [spineShadow, Colors.transparent],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            // 3. The cover itself. Nothing is laid over it but
-                            //    the format and availability badges below, so
-                            //    the artwork is not dimmed or covered by
-                            //    title/author text it already contains.
+                            // 2. The cover artwork, or a curated Morandi
+                            //    editorial typographic cover when no image is
+                            //    present or decoding fails.
                             if (showCoverImage)
                               Positioned.fill(
                                 child: ClipRRect(
@@ -306,73 +284,45 @@ class _BookCardState extends State<BookCard> {
                                     filterQuality: FilterQuality.medium,
                                     errorBuilder: (_, _, _) {
                                       _handleCoverError();
-                                      return const SizedBox.shrink();
+                                      return EditorialBookCover(
+                                        title: book.title,
+                                        author: book.author,
+                                        colors: palette,
+                                        borderRadius: AppRadius.md,
+                                        topContentInset: 26,
+                                      );
                                     },
                                   ),
                                 ),
                               )
-                            // 4. Missing or undecodable cover: the card keeps
-                            //    the old text face, which also carries the
-                            //    title the reader route samples when opening.
                             else
                               Positioned.fill(
-                                top: 26,
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    AppSpacing.md,
-                                    0,
-                                    AppSpacing.md,
-                                    AppSpacing.md,
-                                  ),
-                                  child: LayoutBuilder(
-                                    builder: (context, constraints) => Align(
-                                      alignment: Alignment.bottomLeft,
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        alignment: Alignment.bottomLeft,
-                                        child: SizedBox(
-                                          width: constraints.maxWidth,
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                book.title,
-                                                style: TextStyle(
-                                                  fontFamily: 'Georgia',
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: palette.text,
-                                                  height: 1.25,
-                                                ),
-                                                maxLines: 3,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                              if (book.author.isNotEmpty) ...[
-                                                const SizedBox(
-                                                  height: AppSpacing.xs,
-                                                ),
-                                                Text(
-                                                  book.author,
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: palette.secondary,
-                                                  ),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                      ),
+                                child: EditorialBookCover(
+                                  title: book.title,
+                                  author: book.author,
+                                  colors: palette,
+                                  borderRadius: AppRadius.md,
+                                  topContentInset: 26,
+                                ),
+                              ),
+                            // 3. Outer hairline rim keeping the cover crisp on
+                            //    both light paper and OLED black shelves.
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.md,
+                                    ),
+                                    border: Border.all(
+                                      color: palette.border,
+                                      width: 0.9,
                                     ),
                                   ),
                                 ),
                               ),
-                            // 5. Top badge row (availability + format) — shared
+                            ),
+                            // 4. Top badge row (availability + format) — shared
                             //    Row prevents badges from colliding on narrow
                             //    3-column cells or large system text scales.
                             Positioned(
@@ -390,7 +340,7 @@ class _BookCardState extends State<BookCard> {
                                           vertical: 2,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: availabilityColor,
+                                          color: availabilityBadgeColor,
                                           borderRadius: BorderRadius.circular(
                                             AppRadius.sm,
                                           ),
@@ -426,10 +376,7 @@ class _BookCardState extends State<BookCard> {
                                       style: TextStyle(
                                         fontSize: 9,
                                         fontWeight: FontWeight.w600,
-                                        color: palette.accent.computeLuminance() >
-                                                0.35
-                                            ? palette.background
-                                            : Colors.white,
+                                        color: onAccent,
                                       ),
                                     ),
                                   ),
@@ -464,11 +411,7 @@ class _BookCardState extends State<BookCard> {
                                       child: AnimatedCheckBadge(
                                         checked: widget.selected,
                                         activeColor: palette.accent,
-                                        checkColor:
-                                            palette.accent.computeLuminance() >
-                                                    0.35
-                                                ? palette.background
-                                                : Colors.white,
+                                        checkColor: onAccent,
                                         size: 21,
                                       ),
                                     ),
