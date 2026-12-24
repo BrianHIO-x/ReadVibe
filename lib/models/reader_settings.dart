@@ -18,6 +18,36 @@ enum OneHandedTapMode { standard, nextEverywhere, leftHanded }
 
 enum ReadingComfortPreset { balanced, longRead, compact, largePrint }
 
+enum ReaderTextAlignment { justify, left }
+
+enum ReaderOrientationMode { auto, portrait, landscape }
+
+extension ReaderTextAlignmentInfo on ReaderTextAlignment {
+  String get label => switch (this) {
+    ReaderTextAlignment.justify => '两端对齐',
+    ReaderTextAlignment.left => '左对齐',
+  };
+
+  TextAlign get textAlign => switch (this) {
+    ReaderTextAlignment.justify => TextAlign.justify,
+    ReaderTextAlignment.left => TextAlign.left,
+  };
+}
+
+extension ReaderOrientationModeInfo on ReaderOrientationMode {
+  String get label => switch (this) {
+    ReaderOrientationMode.auto => '跟随系统',
+    ReaderOrientationMode.portrait => '锁定竖屏',
+    ReaderOrientationMode.landscape => '锁定横屏',
+  };
+
+  String get wireName => switch (this) {
+    ReaderOrientationMode.auto => 'auto',
+    ReaderOrientationMode.portrait => 'portrait',
+    ReaderOrientationMode.landscape => 'landscape',
+  };
+}
+
 extension OneHandedTapModeInfo on OneHandedTapMode {
   String get label => switch (this) {
     OneHandedTapMode.standard => '标准翻页',
@@ -71,6 +101,16 @@ extension ReaderThemeModeInfo on ReaderThemeMode {
     ReaderThemeMode.midnight => '墨蓝',
     ReaderThemeMode.black => '纯黑',
   };
+
+  bool get isLightConcrete =>
+      this == ReaderThemeMode.light ||
+      this == ReaderThemeMode.warm ||
+      this == ReaderThemeMode.sage;
+
+  bool get isDarkConcrete =>
+      this == ReaderThemeMode.dark ||
+      this == ReaderThemeMode.midnight ||
+      this == ReaderThemeMode.black;
 }
 
 extension ReaderPageMarginInfo on ReaderPageMargin {
@@ -130,11 +170,14 @@ extension SimulationPageTurnEffectInfo on SimulationPageTurnEffect {
 }
 
 class ReaderSettings {
-  static const schemaVersion = 8;
+  static const schemaVersion = 9;
   static const systemFontFamily = 'system';
   static const builtinSerifFamily = 'SourceHanSerifSC';
   static const builtinKaitiFamily = 'ARPLKaitiMGB';
   static const eyeRestReminderOptions = <int>[0, 30, 45, 60];
+  static const double minFocusRulerHeight = 64.0;
+  static const double maxFocusRulerHeight = 260.0;
+  static const double defaultFocusRulerHeight = 124.0;
 
   final double fontSize;
   final double lineHeight;
@@ -146,8 +189,11 @@ class ReaderSettings {
   final String? importedFontPath;
   final ReaderPageMargin pageMargin;
   final ReaderParagraphSpacing paragraphSpacing;
+  final ReaderTextAlignment textAlignment;
+  final bool paragraphIndent;
   final ReaderReadingMode readingMode;
   final SimulationPageTurnEffect simulationPageTurnEffect;
+  final ReaderOrientationMode orientationMode;
   final bool automaticUpdateChecks;
   final bool autoResumeLastRead;
   final bool volumeKeyPageTurn;
@@ -159,6 +205,10 @@ class ReaderSettings {
   final int eyeRestReminderMinutes;
   final double autoScrollSpeed;
   final bool showContinueReadingCard;
+  final bool focusRulerEnabled;
+  final double focusRulerHeight;
+  final ReaderThemeMode lastLightTheme;
+  final ReaderThemeMode lastDarkTheme;
 
   const ReaderSettings({
     this.fontSize = 20.0,
@@ -171,8 +221,11 @@ class ReaderSettings {
     this.importedFontPath,
     this.pageMargin = ReaderPageMargin.medium,
     this.paragraphSpacing = ReaderParagraphSpacing.none,
+    this.textAlignment = ReaderTextAlignment.justify,
+    this.paragraphIndent = true,
     this.readingMode = ReaderReadingMode.chapter,
     this.simulationPageTurnEffect = SimulationPageTurnEffect.simulation,
+    this.orientationMode = ReaderOrientationMode.auto,
     this.automaticUpdateChecks = false,
     this.autoResumeLastRead = true,
     this.volumeKeyPageTurn = true,
@@ -184,6 +237,10 @@ class ReaderSettings {
     this.eyeRestReminderMinutes = 0,
     this.autoScrollSpeed = 1.0,
     this.showContinueReadingCard = true,
+    this.focusRulerEnabled = false,
+    this.focusRulerHeight = defaultFocusRulerHeight,
+    this.lastLightTheme = ReaderThemeMode.warm,
+    this.lastDarkTheme = ReaderThemeMode.midnight,
   });
 
   bool get usesSystemFont => fontFamily == systemFontFamily;
@@ -317,6 +374,37 @@ class ReaderSettings {
     return [Shadow(color: color, offset: const Offset(0.38, 0))];
   }
 
+  /// Smartly toggles between the user's remembered light paper theme and
+  /// dark night theme while updating whichever favorite side is switched away
+  /// from.
+  ReaderSettings toggleDayNight({required Brightness systemBrightness}) {
+    final currentlyDark = switch (theme) {
+      ReaderThemeMode.system => systemBrightness == Brightness.dark,
+      ReaderThemeMode.dark ||
+      ReaderThemeMode.midnight ||
+      ReaderThemeMode.black => true,
+      ReaderThemeMode.light ||
+      ReaderThemeMode.warm ||
+      ReaderThemeMode.sage => false,
+    };
+    final safeLight = _normalizeLightTheme(lastLightTheme);
+    final safeDark = _normalizeDarkTheme(lastDarkTheme);
+    if (currentlyDark) {
+      final rememberedDark = theme.isDarkConcrete ? theme : safeDark;
+      return copyWith(
+        theme: safeLight,
+        lastLightTheme: safeLight,
+        lastDarkTheme: rememberedDark,
+      );
+    }
+    final rememberedLight = theme.isLightConcrete ? theme : safeLight;
+    return copyWith(
+      theme: safeDark,
+      lastLightTheme: rememberedLight,
+      lastDarkTheme: safeDark,
+    );
+  }
+
   ReaderSettings copyWith({
     double? fontSize,
     double? lineHeight,
@@ -328,8 +416,11 @@ class ReaderSettings {
     String? importedFontPath,
     ReaderPageMargin? pageMargin,
     ReaderParagraphSpacing? paragraphSpacing,
+    ReaderTextAlignment? textAlignment,
+    bool? paragraphIndent,
     ReaderReadingMode? readingMode,
     SimulationPageTurnEffect? simulationPageTurnEffect,
+    ReaderOrientationMode? orientationMode,
     bool? automaticUpdateChecks,
     bool? autoResumeLastRead,
     bool? volumeKeyPageTurn,
@@ -341,8 +432,31 @@ class ReaderSettings {
     int? eyeRestReminderMinutes,
     double? autoScrollSpeed,
     bool? showContinueReadingCard,
+    bool? focusRulerEnabled,
+    double? focusRulerHeight,
+    ReaderThemeMode? lastLightTheme,
+    ReaderThemeMode? lastDarkTheme,
     bool clearImportedFont = false,
   }) {
+    final nextLastLight = lastLightTheme != null
+        ? _normalizeLightTheme(lastLightTheme, fallback: this.lastLightTheme)
+        : theme != null
+        ? (theme.isLightConcrete
+              ? theme
+              : (this.theme.isLightConcrete
+                    ? this.theme
+                    : _normalizeLightTheme(this.lastLightTheme)))
+        : this.lastLightTheme;
+    final nextLastDark = lastDarkTheme != null
+        ? _normalizeDarkTheme(lastDarkTheme, fallback: this.lastDarkTheme)
+        : theme != null
+        ? (theme.isDarkConcrete
+              ? theme
+              : (this.theme.isDarkConcrete
+                    ? this.theme
+                    : _normalizeDarkTheme(this.lastDarkTheme)))
+        : this.lastDarkTheme;
+
     return ReaderSettings(
       fontSize: fontSize != null
           ? fontSize.clamp(12.0, 32.0).toDouble()
@@ -364,9 +478,12 @@ class ReaderSettings {
           : importedFontPath ?? this.importedFontPath,
       pageMargin: pageMargin ?? this.pageMargin,
       paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
+      textAlignment: textAlignment ?? this.textAlignment,
+      paragraphIndent: paragraphIndent ?? this.paragraphIndent,
       readingMode: readingMode ?? this.readingMode,
       simulationPageTurnEffect:
           simulationPageTurnEffect ?? this.simulationPageTurnEffect,
+      orientationMode: orientationMode ?? this.orientationMode,
       automaticUpdateChecks:
           automaticUpdateChecks ?? this.automaticUpdateChecks,
       autoResumeLastRead: autoResumeLastRead ?? this.autoResumeLastRead,
@@ -389,6 +506,17 @@ class ReaderSettings {
           .toDouble(),
       showContinueReadingCard:
           showContinueReadingCard ?? this.showContinueReadingCard,
+      focusRulerEnabled: focusRulerEnabled ?? this.focusRulerEnabled,
+      focusRulerHeight: focusRulerHeight != null
+          ? _finiteDouble(
+              focusRulerHeight,
+              fallback: this.focusRulerHeight,
+              min: minFocusRulerHeight,
+              max: maxFocusRulerHeight,
+            )
+          : this.focusRulerHeight,
+      lastLightTheme: nextLastLight,
+      lastDarkTheme: nextLastDark,
     );
   }
 
@@ -404,8 +532,11 @@ class ReaderSettings {
     'importedFontPath': importedFontPath,
     'pageMargin': pageMargin.name,
     'paragraphSpacing': paragraphSpacing.name,
+    'textAlignment': textAlignment.name,
+    'paragraphIndent': paragraphIndent,
     'readingMode': readingMode.name,
     'simulationPageTurnEffect': simulationPageTurnEffect.name,
+    'orientationMode': orientationMode.name,
     'automaticUpdateChecks': automaticUpdateChecks,
     'autoResumeLastRead': autoResumeLastRead,
     'volumeKeyPageTurn': volumeKeyPageTurn,
@@ -417,6 +548,10 @@ class ReaderSettings {
     'eyeRestReminderMinutes': eyeRestReminderMinutes,
     'autoScrollSpeed': autoScrollSpeed,
     'showContinueReadingCard': showContinueReadingCard,
+    'focusRulerEnabled': focusRulerEnabled,
+    'focusRulerHeight': focusRulerHeight,
+    'lastLightTheme': lastLightTheme.name,
+    'lastDarkTheme': lastDarkTheme.name,
   };
 
   factory ReaderSettings.fromJson(Map<String, dynamic> json) {
@@ -432,6 +567,8 @@ class ReaderSettings {
     final storedSchemaVersion = rawSchemaVersion is num
         ? rawSchemaVersion.toInt()
         : 1;
+    final parsedLastLight = _parseThemeMode(json['lastLightTheme']);
+    final parsedLastDark = _parseThemeMode(json['lastDarkTheme']);
     return ReaderSettings(
       fontSize: _normalizeFontSize(json['fontSize']),
       lineHeight: _finiteDouble(
@@ -464,6 +601,11 @@ class ReaderSettings {
               (s) => s.name == json['paragraphSpacing'],
               orElse: () => ReaderParagraphSpacing.none,
             ),
+      textAlignment: ReaderTextAlignment.values.firstWhere(
+        (alignment) => alignment.name == json['textAlignment'],
+        orElse: () => ReaderTextAlignment.justify,
+      ),
+      paragraphIndent: json['paragraphIndent'] != false,
       readingMode: ReaderReadingMode.values.firstWhere(
         (mode) => mode.name == json['readingMode'],
         orElse: () => json['pageTurnMode'] == 'book'
@@ -475,6 +617,10 @@ class ReaderSettings {
         orElse: () => json['pageTurnMode'] == 'smooth'
             ? SimulationPageTurnEffect.smooth
             : SimulationPageTurnEffect.simulation,
+      ),
+      orientationMode: ReaderOrientationMode.values.firstWhere(
+        (mode) => mode.name == json['orientationMode'],
+        orElse: () => ReaderOrientationMode.auto,
       ),
       automaticUpdateChecks: json['automaticUpdateChecks'] == true,
       autoResumeLastRead: json['autoResumeLastRead'] != false,
@@ -507,6 +653,15 @@ class ReaderSettings {
         max: 3.0,
       ),
       showContinueReadingCard: json['showContinueReadingCard'] != false,
+      focusRulerEnabled: json['focusRulerEnabled'] == true,
+      focusRulerHeight: _finiteDouble(
+        json['focusRulerHeight'],
+        fallback: defaultFocusRulerHeight,
+        min: minFocusRulerHeight,
+        max: maxFocusRulerHeight,
+      ),
+      lastLightTheme: _normalizeLightTheme(parsedLastLight),
+      lastDarkTheme: _normalizeDarkTheme(parsedLastDark),
     );
   }
 
@@ -524,8 +679,11 @@ class ReaderSettings {
         other.importedFontPath == importedFontPath &&
         other.pageMargin == pageMargin &&
         other.paragraphSpacing == paragraphSpacing &&
+        other.textAlignment == textAlignment &&
+        other.paragraphIndent == paragraphIndent &&
         other.readingMode == readingMode &&
         other.simulationPageTurnEffect == simulationPageTurnEffect &&
+        other.orientationMode == orientationMode &&
         other.automaticUpdateChecks == automaticUpdateChecks &&
         other.autoResumeLastRead == autoResumeLastRead &&
         other.volumeKeyPageTurn == volumeKeyPageTurn &&
@@ -536,7 +694,11 @@ class ReaderSettings {
         other.warmEyeShield == warmEyeShield &&
         other.eyeRestReminderMinutes == eyeRestReminderMinutes &&
         other.autoScrollSpeed == autoScrollSpeed &&
-        other.showContinueReadingCard == showContinueReadingCard;
+        other.showContinueReadingCard == showContinueReadingCard &&
+        other.focusRulerEnabled == focusRulerEnabled &&
+        other.focusRulerHeight == focusRulerHeight &&
+        other.lastLightTheme == lastLightTheme &&
+        other.lastDarkTheme == lastDarkTheme;
   }
 
   @override
@@ -551,8 +713,11 @@ class ReaderSettings {
     importedFontPath,
     pageMargin,
     paragraphSpacing,
+    textAlignment,
+    paragraphIndent,
     readingMode,
     simulationPageTurnEffect,
+    orientationMode,
     automaticUpdateChecks,
     autoResumeLastRead,
     volumeKeyPageTurn,
@@ -564,6 +729,10 @@ class ReaderSettings {
     eyeRestReminderMinutes,
     autoScrollSpeed,
     showContinueReadingCard,
+    focusRulerEnabled,
+    focusRulerHeight,
+    lastLightTheme,
+    lastDarkTheme,
   ]);
 }
 
@@ -815,4 +984,28 @@ double _finiteDouble(
   final parsed = value.toDouble();
   if (!parsed.isFinite) return fallback;
   return parsed.clamp(min, max).toDouble();
+}
+
+ReaderThemeMode? _parseThemeMode(Object? value) {
+  if (value is! String) return null;
+  for (final mode in ReaderThemeMode.values) {
+    if (mode.name == value) return mode;
+  }
+  return null;
+}
+
+ReaderThemeMode _normalizeLightTheme(
+  ReaderThemeMode? mode, {
+  ReaderThemeMode fallback = ReaderThemeMode.warm,
+}) {
+  if (mode != null && mode.isLightConcrete) return mode;
+  return fallback.isLightConcrete ? fallback : ReaderThemeMode.warm;
+}
+
+ReaderThemeMode _normalizeDarkTheme(
+  ReaderThemeMode? mode, {
+  ReaderThemeMode fallback = ReaderThemeMode.midnight,
+}) {
+  if (mode != null && mode.isDarkConcrete) return mode;
+  return fallback.isDarkConcrete ? fallback : ReaderThemeMode.midnight;
 }

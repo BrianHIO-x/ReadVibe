@@ -91,6 +91,12 @@ class ReaderSettingsSheet extends StatefulWidget {
     (value: 0.40, label: '深度'),
   ];
 
+  static const _focusRulerHeights = <({double value, String label})>[
+    (value: 84.0, label: '窄'),
+    (value: 124.0, label: '中'),
+    (value: 184.0, label: '宽'),
+  ];
+
   @override
   State<ReaderSettingsSheet> createState() => _ReaderSettingsSheetState();
 }
@@ -361,6 +367,38 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           onSelect: (spacing) =>
               widget.onChange(_settings.copyWith(paragraphSpacing: spacing)),
         ),
+        const SizedBox(height: AppSpacing.md),
+
+        // ── 段首缩进 ──
+        _buildLabelRow(
+          '段首缩进',
+          _settings.paragraphIndent ? '缩进两字' : '顶格',
+          numericValue: _settings.paragraphIndent ? 0 : 1,
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        _buildSegmentedControl<bool>(
+          options: const [true, false],
+          selectedValue: _settings.paragraphIndent,
+          labelBuilder: (indent) => indent ? '缩进两字' : '顶格',
+          onSelect: (indent) =>
+              widget.onChange(_settings.copyWith(paragraphIndent: indent)),
+        ),
+        const SizedBox(height: AppSpacing.md),
+
+        // ── 对齐方式 ──
+        _buildLabelRow(
+          '对齐方式',
+          _settings.textAlignment.label,
+          numericValue: _settings.textAlignment.index,
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        _buildSegmentedControl<ReaderTextAlignment>(
+          options: ReaderTextAlignment.values,
+          selectedValue: _settings.textAlignment,
+          labelBuilder: (alignment) => alignment.label,
+          onSelect: (alignment) =>
+              widget.onChange(_settings.copyWith(textAlignment: alignment)),
+        ),
         if (widget.onOpenTextPolish != null) ...[
           const SizedBox(height: AppSpacing.md),
           _buildTextPolishEntry(),
@@ -566,6 +604,22 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
             height: 1.3,
             color: _colors.secondary,
           ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+
+        // ── 屏幕方向 ──
+        _buildLabelRow(
+          '屏幕方向',
+          _settings.orientationMode.label,
+          numericValue: _settings.orientationMode.index,
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        _buildSegmentedControl<ReaderOrientationMode>(
+          options: ReaderOrientationMode.values,
+          selectedValue: _settings.orientationMode,
+          labelBuilder: (mode) => mode.label,
+          onSelect: (mode) =>
+              widget.onChange(_settings.copyWith(orientationMode: mode)),
         ),
         const SizedBox(height: AppSpacing.md),
 
@@ -794,6 +848,96 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                   _settings.copyWith(warmEyeShield: step.value),
                 ),
               ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+
+        // ── 专注阅读行尺 ──
+        _buildGroupedCard(
+          children: [
+            AppSwitchTile(
+              colors: _colors,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 8,
+              ),
+              title: Text(
+                '专注阅读行尺',
+                style: TextStyle(
+                  color: _colors.text,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                '柔暗上下遮罩高亮当前行，长文阅读不串行',
+                style: TextStyle(
+                  color: _colors.secondary,
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+              value: _settings.focusRulerEnabled,
+              onChanged: (enabled) => widget.onChange(
+                _settings.copyWith(focusRulerEnabled: enabled),
+              ),
+            ),
+            AppReveal(
+              visible: _settings.focusRulerEnabled,
+              duration: AppMotion.control,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Divider(
+                    height: 1,
+                    color: _colors.border.withValues(alpha: 0.7),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '行尺高度',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: _colors.secondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.xs + 2,
+                          runSpacing: AppSpacing.xs,
+                          children: [
+                            for (final step
+                                in ReaderSettingsSheet._focusRulerHeights)
+                              AppChoicePill(
+                                label: step.label,
+                                selected:
+                                    (_settings.focusRulerHeight - step.value)
+                                        .abs() <
+                                    10.0,
+                                compact: true,
+                                pillShape: true,
+                                colors: _colors,
+                                onTap: () => widget.onChange(
+                                  _settings.copyWith(
+                                    focusRulerHeight: step.value,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
         const SizedBox(height: AppSpacing.md),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/book.dart';
 import '../theme/app_motion.dart';
+import '../theme/app_overlay_theme.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import 'app_micro_interactions.dart';
@@ -37,6 +38,10 @@ class ChapterListSheet extends StatefulWidget {
   final Set<String> collapsedGroupIds;
   final TocGroupExpansionChanged onGroupExpansionChanged;
 
+  /// Optional concise book/chapter reading progress summary rendered cleanly
+  /// in the TOC header subtitle (e.g. `'全书 38% · 本章约 4 分钟'`).
+  final String? readingProgressSummary;
+
   const ChapterListSheet({
     super.key,
     required this.chapters,
@@ -48,6 +53,7 @@ class ChapterListSheet extends StatefulWidget {
     required this.chapterWordCountsListenable,
     required this.collapsedGroupIds,
     required this.onGroupExpansionChanged,
+    this.readingProgressSummary,
   });
 
   @override
@@ -61,22 +67,32 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
   // arithmetic instead of an estimate over rows that were never laid out.
   late _TocExtents _extents;
   late _TocDirectory _directory;
+  late _TocDirectory _reversedDirectory;
+  bool _reversed = false;
   final _searchController = TextEditingController();
   String _query = '';
   List<int> _searchResults = const [];
+
+  _TocDirectory get _activeDirectory =>
+      _reversed ? _reversedDirectory : _directory;
 
   @override
   void initState() {
     super.initState();
     _collapsedGroupIds = Set<String>.from(widget.collapsedGroupIds);
+    _rebuildDirectories();
+  }
+
+  void _rebuildDirectories() {
     _directory = _TocDirectory.fromChapters(widget.chapters);
+    _reversedDirectory = _directory.reversed();
   }
 
   @override
   void didUpdateWidget(covariant ChapterListSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
-      _directory = _TocDirectory.fromChapters(widget.chapters);
+      _rebuildDirectories();
       _updateSearch(_searchController.text);
     }
     if (!setEquals(oldWidget.collapsedGroupIds, widget.collapsedGroupIds)) {
@@ -116,9 +132,20 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
     });
   }
 
+  void _toggleOrder() {
+    HapticFeedback.selectionClick();
+    setState(() => _reversed = !_reversed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.scrollController.hasClients) {
+        widget.scrollController.jumpTo(0);
+      }
+    });
+  }
+
   void _revealCurrentChapter() {
+    HapticFeedback.selectionClick();
     _searchController.clear();
-    for (final entry in _directory.entries.whereType<_TocVolumeEntry>()) {
+    for (final entry in _activeDirectory.entries.whereType<_TocVolumeEntry>()) {
       if (entry.chapterIndexes.contains(widget.currentChapter) &&
           _collapsedGroupIds.remove(entry.id)) {
         widget.onGroupExpansionChanged(entry.id, true);
@@ -135,7 +162,13 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
   @override
   Widget build(BuildContext context) {
     _extents = _TocExtents.of(context);
-    if (_query.isEmpty) _scheduleInitialScroll(_directory);
+    final activeDirectory = _activeDirectory;
+    if (_query.isEmpty) _scheduleInitialScroll(activeDirectory);
+    final dark = AppOverlayTheme.isDark(widget.colors);
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final progressSummary = widget.readingProgressSummary?.trim();
+    final hasProgressSummary =
+        progressSummary != null && progressSummary.isNotEmpty;
 
     return AppSheetSurface(
       colors: widget.colors,
@@ -154,21 +187,55 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
                 AppSpacing.md,
               ),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '目录',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: widget.colors.text,
-                          ),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '目录',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: widget.colors.text,
+                                  letterSpacing: -0.1,
+                                ),
+                              ),
+                            ),
+                            if (_reversed) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: widget.colors.accent.withValues(
+                                    alpha: dark ? 0.22 : 0.12,
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '倒序',
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: widget.colors.accent,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         ValueListenableBuilder<int?>(
                           valueListenable: widget.wordCountListenable,
                           builder: (context, wordCount, _) => Text(
@@ -178,14 +245,66 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
                             style: TextStyle(
                               fontSize: 12,
                               color: widget.colors.secondary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
+                        if (hasProgressSummary) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            progressSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: widget.colors.accent,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                   IconButton(
+                    key: const ValueKey<String>('toc-reverse-order-button'),
+                    tooltip: _reversed ? '正序排列' : '倒序排列',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
+                    style: _reversed
+                        ? IconButton.styleFrom(
+                            backgroundColor: widget.colors.accent.withValues(
+                              alpha: dark ? 0.22 : 0.12,
+                            ),
+                          )
+                        : null,
+                    onPressed: _toggleOrder,
+                    icon: AnimatedRotation(
+                      turns: _reversed ? 0.5 : 0.0,
+                      duration: reduced ? Duration.zero : AppMotion.control,
+                      curve: AppSpringCurve.bouncy,
+                      child: Icon(
+                        Icons.swap_vert_rounded,
+                        color: _reversed
+                            ? widget.colors.accent
+                            : widget.colors.secondary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
                     tooltip: '回到当前章',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
                     onPressed: _revealCurrentChapter,
                     icon: Icon(
                       Icons.my_location_rounded,
@@ -195,6 +314,11 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
                     tooltip: '关闭',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 40,
+                      minHeight: 40,
+                    ),
                     icon: Icon(Icons.close, color: widget.colors.secondary),
                   ),
                 ],
@@ -272,13 +396,19 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   slivers: [
                     if (_query.isEmpty)
-                      ..._buildDirectorySlivers(_directory)
+                      ..._buildDirectorySlivers(activeDirectory)
                     else
                       SliverFixedExtentList.builder(
                         itemExtent: _extents.row,
                         itemCount: _searchResults.length,
-                        itemBuilder: (_, index) =>
-                            _buildChapterRow(_searchResults[index]),
+                        itemBuilder: (_, index) {
+                          final chapterIndex = _reversed
+                              ? _searchResults[
+                                  _searchResults.length - 1 - index
+                                ]
+                              : _searchResults[index];
+                          return _buildChapterRow(chapterIndex);
+                        },
                       ),
                     SliverToBoxAdapter(
                       child: SizedBox(
@@ -353,16 +483,25 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
 
   Widget _buildVolumeRow(_TocVolumeEntry entry, bool expanded) {
     final containsActive = entry.chapterIndexes.contains(widget.currentChapter);
+    final dark = AppOverlayTheme.isDark(widget.colors);
     final background = Color.alphaBlend(
       containsActive
-          ? widget.colors.text.withValues(alpha: 0.06)
+          ? widget.colors.accent.withValues(alpha: dark ? 0.12 : 0.07)
           : Colors.transparent,
       widget.colors.headerBg,
     );
     return AnimatedContainer(
       duration: AppMotion.normal,
       curve: AppMotion.standard,
-      color: background,
+      decoration: BoxDecoration(
+        color: background,
+        border: Border(
+          bottom: BorderSide(
+            color: widget.colors.border.withValues(alpha: dark ? 0.65 : 0.72),
+            width: 0.6,
+          ),
+        ),
+      ),
       child: Material(
         color: Colors.transparent,
         child: ListTile(
@@ -412,6 +551,8 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
   }) {
     final chapter = widget.chapters[chapterIndex];
     final isActive = chapterIndex == widget.currentChapter;
+    final dark = AppOverlayTheme.isDark(widget.colors);
+    final reduced = MediaQuery.disableAnimationsOf(context);
     final isVolumeLanding =
         volumeTitle != null &&
         isVolumeChapterTitle(chapter.title) &&
@@ -419,76 +560,105 @@ class _ChapterListSheetState extends State<ChapterListSheet> {
     final displayTitle = isVolumeLanding ? '卷首' : chapter.title;
 
     return AnimatedContainer(
-      duration: AppMotion.normal,
+      duration: reduced ? Duration.zero : AppMotion.normal,
       curve: AppMotion.standard,
       color: isActive
-          ? widget.colors.text.withValues(alpha: 0.06)
+          ? widget.colors.accent.withValues(alpha: dark ? 0.14 : 0.085)
           : Colors.transparent,
-      child: Material(
-        color: Colors.transparent,
-        child: ListTile(
-          minTileHeight: _extents.row,
-          // Volume chapters line up with the volume title, which starts
-          // right after the header's chevron.
-          contentPadding: EdgeInsets.only(
-            left: isTopLevel || volumeTitle == null ? 16 : 34,
-            right: 16,
-          ),
-          minLeadingWidth: isTopLevel ? 18 : 6,
-          horizontalTitleGap: isTopLevel ? 10 : 8,
-          leading: isTopLevel
-              ? Icon(
-                  Icons.description_outlined,
-                  size: 18,
-                  color: isActive
-                      ? widget.colors.accent
-                      : widget.colors.secondary,
-                )
-              : const SizedBox(width: 6),
-          title: Text(
-            displayTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: _tocTitleSize,
-              color: isActive ? widget.colors.accent : widget.colors.text,
-              fontWeight: isTopLevel || isActive
-                  ? FontWeight.w500
-                  : FontWeight.normal,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: 4,
+            top: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: Center(
+                child: AnimatedContainer(
+                  key: isActive
+                      ? const ValueKey<String>('toc-active-indicator')
+                      : null,
+                  duration: reduced ? Duration.zero : AppMotion.control,
+                  curve: AppMotion.controlCurve,
+                  width: isActive ? 3.0 : 0.0,
+                  height: isActive ? 22.0 : 8.0,
+                  decoration: BoxDecoration(
+                    color: isActive ? widget.colors.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
             ),
           ),
-          trailing: SizedBox(
-            width: MediaQuery.textScalerOf(context).scale(64).clamp(64.0, 108.0),
-            child: ValueListenableBuilder<List<int>?>(
-              valueListenable: widget.chapterWordCountsListenable,
-              builder: (context, chapterWordCounts, _) {
-                final wordCount =
-                    chapterWordCounts != null &&
-                        chapterIndex < chapterWordCounts.length
-                    ? chapterWordCounts[chapterIndex]
-                    : null;
-                return Text(
-                  formatChapterWordCount(wordCount),
-                  maxLines: 1,
-                  overflow: TextOverflow.fade,
-                  softWrap: false,
-                  textAlign: TextAlign.end,
-                  style: TextStyle(
-                    fontSize: _tocCountSize,
-                    color: isActive
-                        ? widget.colors.accent
-                        : widget.colors.secondary,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                );
+          Material(
+            color: Colors.transparent,
+            child: ListTile(
+              minTileHeight: _extents.row,
+              // Volume chapters line up with the volume title, which starts
+              // right after the header's chevron.
+              contentPadding: EdgeInsets.only(
+                left: isTopLevel || volumeTitle == null ? 16 : 34,
+                right: 16,
+              ),
+              minLeadingWidth: isTopLevel ? 18 : 6,
+              horizontalTitleGap: isTopLevel ? 10 : 8,
+              leading: isTopLevel
+                  ? Icon(
+                      Icons.description_outlined,
+                      size: 18,
+                      color: isActive
+                          ? widget.colors.accent
+                          : widget.colors.secondary,
+                    )
+                  : const SizedBox(width: 6),
+              title: Text(
+                displayTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: _tocTitleSize,
+                  color: isActive ? widget.colors.accent : widget.colors.text,
+                  fontWeight: isActive
+                      ? FontWeight.w600
+                      : (isTopLevel ? FontWeight.w500 : FontWeight.normal),
+                ),
+              ),
+              trailing: SizedBox(
+                width: MediaQuery.textScalerOf(context)
+                    .scale(64)
+                    .clamp(64.0, 108.0),
+                child: ValueListenableBuilder<List<int>?>(
+                  valueListenable: widget.chapterWordCountsListenable,
+                  builder: (context, chapterWordCounts, _) {
+                    final wordCount =
+                        chapterWordCounts != null &&
+                            chapterIndex < chapterWordCounts.length
+                        ? chapterWordCounts[chapterIndex]
+                        : null;
+                    return Text(
+                      formatChapterWordCount(wordCount),
+                      maxLines: 1,
+                      overflow: TextOverflow.fade,
+                      softWrap: false,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: _tocCountSize,
+                        color: isActive
+                            ? widget.colors.accent
+                            : widget.colors.secondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              onTap: () {
+                widget.onSelect(chapterIndex);
+                Navigator.of(context).pop();
               },
             ),
           ),
-          onTap: () {
-            widget.onSelect(chapterIndex);
-            Navigator.of(context).pop();
-          },
-        ),
+        ],
       ),
     );
   }
@@ -669,6 +839,29 @@ class _TocDirectory {
         ),
         ...ungroupedAfterVolumes,
       ],
+    );
+  }
+
+  /// Returns a reversed view of the directory: top-level entries & volumes
+  /// are reversed, and chapters inside each volume are reversed as well,
+  /// preserving volume IDs so collapsed states and offset math stay exact.
+  _TocDirectory reversed() {
+    return _TocDirectory(
+      hasVolumes: hasVolumes,
+      entries: List<_TocEntry>.unmodifiable(
+        entries.reversed.map(
+          (entry) => switch (entry) {
+            _TocDirectEntry() => entry,
+            _TocVolumeEntry() => _TocVolumeEntry(
+              id: entry.id,
+              title: entry.title,
+              chapterIndexes: List<int>.unmodifiable(
+                entry.chapterIndexes.reversed,
+              ),
+            ),
+          },
+        ),
+      ),
     );
   }
 

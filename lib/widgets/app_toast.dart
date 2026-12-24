@@ -446,16 +446,19 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
         math.max(mq.viewInsets.bottom, mq.viewPadding.bottom) +
         20.0 +
         (mq.viewInsets.bottom > 20 ? 0.0 : _payload.bottomOffset);
-    final maxWidth = math.min(mq.size.width - 44.0, 360.0);
+    final maxWidth = math.max(180.0, math.min(mq.size.width - 32.0, 360.0));
     final reduced = mq.disableAnimations;
 
     final palette = _payload.palette;
     final isDarkPaper = AppOverlayTheme.isDark(palette);
     final isOledBlack = palette.background.computeLuminance() < 0.01;
     final isPureWhite = palette.background.computeLuminance() > 0.98;
+    final isChromaticLight =
+        !isDarkPaper && !isPureWhite && palette.background.computeLuminance() < 0.90;
 
-    // Follow the active book / app reading theme seamlessly across Light,
-    // Warm, Dark, and OLED Black surfaces with soft floating elevation.
+    // Follow the active book / app reading theme seamlessly across all 6
+    // concrete themes (light, warm, sage, dark, midnight, black) with
+    // harmonized chromatic elevation, tinted rims, and color-matched shadows.
     final Color bgTop;
     final Color bgBottom;
     final Color rimColor;
@@ -464,26 +467,29 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
     final double shadowWideAlpha;
     final double shadowTightAlpha;
     if (isOledBlack) {
-      bgTop = const Color(0xFF211E1C);
-      bgBottom = const Color(0xFF151311);
-      rimColor = Colors.white.withValues(alpha: 0.16);
-      textColor = const Color(0xFFE8E0D6);
-      shadowBase = Colors.black;
-      shadowWideAlpha = 0.56;
-      shadowTightAlpha = 0.36;
-    } else if (isDarkPaper) {
       bgTop = Color.alphaBlend(
-        Colors.white.withValues(alpha: 0.085),
+        palette.text.withValues(alpha: 0.095),
         palette.headerBg,
       );
       bgBottom = Color.alphaBlend(
-        Colors.white.withValues(alpha: 0.03),
+        palette.text.withValues(alpha: 0.045),
         palette.headerBg,
       );
-      rimColor = Color.alphaBlend(
-        Colors.white.withValues(alpha: 0.12),
-        palette.border,
+      rimColor = Color.lerp(palette.border, palette.text, 0.22)!;
+      textColor = palette.text;
+      shadowBase = Colors.black;
+      shadowWideAlpha = 0.58;
+      shadowTightAlpha = 0.38;
+    } else if (isDarkPaper) {
+      bgTop = Color.alphaBlend(
+        palette.text.withValues(alpha: 0.095),
+        palette.headerBg,
       );
+      bgBottom = Color.alphaBlend(
+        palette.text.withValues(alpha: 0.035),
+        palette.headerBg,
+      );
+      rimColor = Color.lerp(palette.border, palette.text, 0.17)!;
       textColor = palette.text;
       shadowBase = Colors.black;
       shadowWideAlpha = 0.44;
@@ -493,16 +499,33 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
       bgBottom = const Color(0xFFFAF8F5);
       rimColor = palette.border;
       textColor = palette.text;
-      shadowBase = const Color(0xFF2B221B);
+      shadowBase = palette.text;
       shadowWideAlpha = 0.13;
       shadowTightAlpha = 0.06;
+    } else if (isChromaticLight) {
+      bgTop = Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.56),
+        palette.background,
+      );
+      bgBottom = Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.16),
+        palette.headerBg,
+      );
+      rimColor = Color.alphaBlend(
+        palette.text.withValues(alpha: 0.10),
+        palette.border,
+      );
+      textColor = palette.text;
+      shadowBase = palette.text;
+      shadowWideAlpha = 0.14;
+      shadowTightAlpha = 0.065;
     } else {
       bgTop = Color.alphaBlend(
-        Colors.white.withValues(alpha: 0.85),
+        Colors.white.withValues(alpha: 0.78),
         palette.headerBg,
       );
       bgBottom = Color.alphaBlend(
-        Colors.white.withValues(alpha: 0.42),
+        Colors.white.withValues(alpha: 0.36),
         palette.headerBg,
       );
       rimColor = Color.alphaBlend(
@@ -510,9 +533,9 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
         palette.border,
       );
       textColor = palette.text;
-      shadowBase = const Color(0xFF3D3229);
-      shadowWideAlpha = 0.15;
-      shadowTightAlpha = 0.07;
+      shadowBase = palette.text;
+      shadowWideAlpha = 0.14;
+      shadowTightAlpha = 0.065;
     }
 
     final Color badgeAccent =
@@ -544,8 +567,8 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
     return AnimatedPositioned(
       duration: reduced ? Duration.zero : AppMotion.fast,
       curve: AppMotion.controlCurve,
-      left: 22,
-      right: 22,
+      left: 16,
+      right: 16,
       bottom: bottomReserve,
       child: IgnorePointer(
         ignoring: false,
@@ -717,6 +740,15 @@ class _ToastCapsuleOverlayState extends State<_ToastCapsuleOverlay>
                                                                 ? 0.22
                                                                 : 0.13,
                                                           ),
+                                                      border: Border.all(
+                                                        color: palette.accent
+                                                            .withValues(
+                                                              alpha: isDarkPaper
+                                                                  ? 0.34
+                                                                  : 0.24,
+                                                            ),
+                                                        width: 0.75,
+                                                      ),
                                                       borderRadius:
                                                           BorderRadius.circular(
                                                             999,

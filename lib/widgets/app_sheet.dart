@@ -70,13 +70,19 @@ class AppSheetDragHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = colors != null
-        ? colors!.secondary.withValues(
-            alpha: AppOverlayTheme.isDark(colors!) ? 0.42 : 0.28,
-          )
-        : Theme.of(context).colorScheme.onSurfaceVariant.withValues(
-            alpha: Theme.of(context).brightness == Brightness.dark ? 0.42 : 0.28,
-          );
+    final Color color;
+    if (colors != null) {
+      final palette = colors!;
+      final dark = AppOverlayTheme.isDark(palette);
+      final oledBlack = palette.background.computeLuminance() < 0.01;
+      color = palette.secondary.withValues(
+        alpha: dark ? (oledBlack ? 0.50 : 0.44) : 0.34,
+      );
+    } else {
+      color = Theme.of(context).colorScheme.onSurfaceVariant.withValues(
+        alpha: Theme.of(context).brightness == Brightness.dark ? 0.44 : 0.32,
+      );
+    }
     return Padding(
       padding: padding,
       child: Center(
@@ -180,11 +186,27 @@ class AppSheetSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = AppOverlayTheme.isDark(colors);
+    final oledBlack = colors.background.computeLuminance() < 0.01;
+    final isChromaticLight = !dark && colors.background.computeLuminance() < 0.90;
     final reduced = MediaQuery.disableAnimationsOf(context);
     const radius = BorderRadius.vertical(top: Radius.circular(AppRadius.sheet));
-    final rimColor = dark
-        ? Colors.white.withValues(alpha: 0.11)
-        : colors.border.withValues(alpha: 0.85);
+    final rimColor = oledBlack
+        ? Color.lerp(colors.border, colors.text, 0.24)!
+        : (dark
+              ? Color.lerp(colors.border, colors.text, 0.16)!
+              : (isChromaticLight
+                    ? Color.alphaBlend(
+                        colors.text.withValues(alpha: 0.08),
+                        colors.border,
+                      )
+                    : colors.border.withValues(alpha: 0.88)));
+    final shadowColor = oledBlack
+        ? Colors.black.withValues(alpha: 0.52)
+        : (dark
+              ? Colors.black.withValues(alpha: 0.38)
+              : colors.text.withValues(
+                  alpha: isChromaticLight ? 0.12 : 0.09,
+                ));
 
     Widget content = child;
     if (animateSize && !reduced) {
@@ -205,7 +227,7 @@ class AppSheetSurface extends StatelessWidget {
           borderRadius: radius,
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: dark ? 0.36 : 0.10),
+              color: shadowColor,
               blurRadius: 24,
               offset: const Offset(0, -6),
             ),
@@ -285,7 +307,10 @@ class AppSheetHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final closeBg = theme.colorScheme.onSurface.withValues(
-      alpha: isDark ? 0.10 : 0.06,
+      alpha: isDark ? 0.10 : 0.055,
+    );
+    final closeRim = theme.colorScheme.outline.withValues(
+      alpha: isDark ? 0.62 : 0.68,
     );
     final closeFg = theme.colorScheme.onSurfaceVariant;
 
@@ -340,7 +365,9 @@ class AppSheetHeader extends StatelessWidget {
                     pressedScale: 0.88,
                     child: Material(
                       color: closeBg,
-                      shape: const CircleBorder(),
+                      shape: CircleBorder(
+                        side: BorderSide(color: closeRim, width: 0.75),
+                      ),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
                         onTap: () => Navigator.of(context).pop(),
@@ -401,7 +428,9 @@ class AppActionSheet extends StatelessWidget {
               AppSheetHeader(title: title, subtitle: subtitle),
               Divider(
                 height: 1,
-                color: colors.border.withValues(alpha: 0.7),
+                color: colors.border.withValues(
+                  alpha: AppOverlayTheme.isDark(colors) ? 0.82 : 0.78,
+                ),
               ),
               Flexible(
                 child: AppScrollEdgeFade(
