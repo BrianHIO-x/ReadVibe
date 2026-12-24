@@ -1151,7 +1151,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
     ReaderNote? existing,
     String? initialQuote,
     VoidCallback? onAfterMutation,
-  }) async {
+  }) => _runWithPdfModal(() async {
     if (_savingNote) return;
     _autoHideTimer?.cancel();
     final draft = await showReaderNoteComposerSheet(
@@ -1245,7 +1245,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen>
       _savingNote = false;
     }
     if (mounted && _chromeVisible) _scheduleChromeAutoHide();
-  }
+  });
 
   Future<void> _deleteRichNote(
     ReaderNote note, {

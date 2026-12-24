@@ -82,7 +82,8 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 
 | 文件 | 作用 |
 |---|---|
-| `MainActivity.kt` | 精简原生宿主 Activity。负责注册并释放各独立 Handler（`ReaderWindowHandler`、`BiometricHandler`、`MotionHandler`、`AppUpdateHandler`、`BookExportHandler`、`PdfChannelHandler`、`IncomingFileHandler`、`BookPickerHandler`、`DocExtractorHandler`、`SystemTextActionHandler`、`StorageVaultHandler`），以及转发生命周期回调（`onPause`、`onResume`、`onNewIntent`、`onActivityResult`、`onDestroy`）。 |
+| `MainActivity.kt` | 精简原生宿主 Activity。负责注册并释放各独立 Handler（`ReaderWindowHandler`、`ReaderErgonomicsHandler`、`BiometricHandler`、`MotionHandler`、`AppUpdateHandler`、`BookExportHandler`、`PdfChannelHandler`、`IncomingFileHandler`、`BookPickerHandler`、`DocExtractorHandler`、`SystemTextActionHandler`、`StorageVaultHandler`），转发硬件按键 `dispatchKeyEvent` 与生命周期回调（`onPause`、`onResume`、`onNewIntent`、`onActivityResult`、`onDestroy`）。 |
+| `ReaderErgonomicsHandler.kt` | 阅读人体工学通道 `reader_ergonomics`。封装单窗口阅读亮度覆写与退出恢复、离线本机电量与充电态读取，以及阅读态硬件音量键静默拦截（含 180 ms 节流与完整 DOWN/UP 消费防系统音量条弹出）。 |
 | `IncomingFileHandler.kt` | 外部文件接收通道 `incoming_file`。串行消费外部 ACTION_VIEW 文件、解析显示名并复制到应用私有缓存，提供 `hasPending` 供冷启动恢复决策避让。 |
 | `BookPickerHandler.kt` | 系统文件选择通道 `book_picker`。封装 SAF 选择（`pickBooks` 启用 `ACTION_OPEN_DOCUMENT` 与 `Intent.EXTRA_ALLOW_MULTIPLE` 多选导入，另有单选 `pickFont` 与 `pickBackup`）；复制走独立线程池，切回前台若请求悬着按取消作答，连续卡顿超时结束并清理未完成调度。 |
 | `StorageVaultHandler.kt` | 防卸载双模式本地守护通道 `storage_vault`。既封装默认零权限 SAF（`ACTION_OPEN_DOCUMENT_TREE`，初始 `EXTRA_INITIAL_URI` 直达 `Documents` 避开根目录限制，并在 `onPause`/`onResume` 1500 ms 宽限后清理取消/弃选挂起态），也提供可选“应用内自选目录（高级）”后端（`allFilesAccessStatus`、`requestAllFilesAccess`、`listLocalDirectories`、`createLocalDirectory`、`bindLocalDirectory`）。`content://` 与 `file://` 双后端统一执行严格路径白名单、64 KB 有界流式读写、`.tmp` 原子替换防 `(1)` 重名副本、空间配额、128 MB 写入缓冲余量及 256 MB 设备最小余量校验。 |
@@ -97,7 +98,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `BackgroundTaskRunner.kt` | 通用后台任务边界。把工作提交到 worker 执行器、把成功与异常回传到 UI 执行器，支持 isActive 开关在销毁后抑制排队任务与迟到回调。 |
 | `PdfChannelHandler.kt` | PDF 通道适配层。解析方法调用为不可变 `PdfRequest`，按操作类型分发到渲染或分析两个单线程池，`InvalidPasswordException` 统一映射为 `PDF_PASSWORD_REQUIRED` 错误码；自身不含文档逻辑。 |
 | `PdfRequest.kt` | PDF 通道的类型定义。`PdfOperation` 枚举标注每个方法是否为分析类、是否修改文档（含 `PAGE_TEXT` 单页文字层提取）；`PdfRequest` 为纯数据载体，可安全跨线程传递。 |
-| `PdfDocumentEngine.kt` | PDF 文档引擎（核心）。持有 PDFBox 与 Android PdfRenderer 双会话缓存、读写锁与无锁懒加载 ML Kit 中文识别器；实现页数、LIFO 优先级页面渲染（按纵横比限制高度并缓存签名键）、高分局部区域切片渲染（`renderPageRegion`）、可协作取消的全文搜索、单页文字层提取、保留父级标题的大纲读取、批注读取、密码校验、解锁、逐页 OCR（带 32MB 位图上限）、句柄关闭与缓存清理。完全不依赖 Activity 与 Flutter 通道。 |
+| `PdfDocumentEngine.kt` | PDF 文档引擎（核心）。持有 PDFBox 与 Android PdfRenderer 双会话缓存、读写锁与无锁懒加载 ML Kit 中文识别器；实现页数、LIFO 优先级页面渲染（按纵横比限制高度并缓存签名键）、正文有效区探测（`detectPageContentBounds` 供自动裁白边使用）、高分局部区域切片渲染（`renderPageRegion`）、可协作取消的全文搜索、单页文字层提取、保留父级标题的大纲读取、批注读取、密码校验、解锁、逐页 OCR（带 32MB 位图上限）、句柄关闭与缓存清理。完全不依赖 Activity 与 Flutter 通道。 |
 
 
 ## android/app/src/main/res/
@@ -157,7 +158,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `reader_bookmark.dart` | 文字书书签模型。`ReaderBookmark` 以（章节、段落、字符）三元组锚定位置并携带摘录、章内百分比与时间。`fromJson` 对损坏记录返回 null，`clampBookmarkText` 截断时不切开代理对，`sortedReaderBookmarks` 按正文顺序排列，上限 500 条/本。 |
 | `reader_note.dart` | 全新可视化高亮与富文本笔记模型。定义五种色标（`NoteColor`）、四种划线样式（`NoteStyle`：荧光/直线/波浪/虚线）与五种分类（`NoteCategory`），规范化自定义标签、字符截断、正文顺序/时间排序及 Markdown 导出格式。 |
 | `book_content_revision.dart` | 正文修订号与冲突类型。`readContentRevision` 归一化持久化的修订号（旧书从零开始），`BookEditConflict` 表示保存时正文已被其他改动推进。 |
-| `reader_settings.dart` | 阅读设置与进度模型。`ReaderSettings`（schema v7）涵盖字号、行高、主题、粗细、字体、页边距、段距、阅读模式、自动检查更新与冷启动续读开关 `autoResumeLastRead`；`ReadingProgress` 保存章节进度、偏移与逐章快照；`PdfReadingProgress` 与 `PdfDisplayTheme` 独立于章节体系。 |
+| `reader_settings.dart` | 阅读设置与进度模型。`ReaderSettings`（schema v8）涵盖字号、行高、七套主题（含 `sage` 豆沙绿与 `midnight` 墨蓝）、粗细、字体、页边距、段距、阅读模式、四档舒适预设（`ReadingComfortPreset`）、音量键翻页、单手翻页手感（`OneHandedTapMode`）、底部微状态栏、左边缘调亮、深夜压暗、暖光护眼、定时歇眼提醒、自动滚屏速率、书架续读头卡、自动检查更新与冷启动续读开关；`ReadingProgress` 保存章节进度、偏移与逐章快照；`PdfReadingProgress` 与 `PdfDisplayTheme` 独立于章节体系。 |
 | `reading_paragraph.dart` | 阅读与搜索共用的段落投影。`readingParagraphs()` 统一纯文本与 EPUB 富文本两种章节为相同顺序的可见段落流；`ReadingParagraph` 携带正文与首行缩进前缀，`visibleParagraphBody()` 清理段首空隙；`contentOffsetForReadingParagraph()` 按顺序回查段落正文，把阅读坐标折回 `Chapter.content` 的字符偏移，供编辑器定位阅读行。禁止依赖 IO 与 Flutter。 |
 | `search_match.dart` | 搜索结果展示契约。`SearchMatch` 接口约定标题、片段、命中文本与高亮区间，`BookSearchResult`（章节坐标）与 `PdfTextSearchResult`（页码坐标，可标 OCR）各自实现；`maxDocumentSearchResults = 500` 为统一上限，供搜索面板直接渲染。 |
 
@@ -182,6 +183,8 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `private_shelf_controller.dart` | 隐私书架会话与锁控控制器。协调进入隐私书架的生物验证与密码解锁、PIN 设置/修改/关闭与清空书架流程，退后台后保持隐私书架与隐私阅读页面栈不重置，经单调时钟判断是否超出自动锁定时长再交由 `PrivateSessionGate` 锁定，并同步调用 `ReaderWindowController.setSecure` 开关窗口安全标志。 |
 | `private_session_gate.dart` | 根级隐私锁屏门控。`PrivateSessionGate` 管理跨路由锁定状态、前置 `runApp` 返回拦截监听与验证流程；`PrivateLockOverlay` 挂载于 `MaterialApp.builder` 顶层，以整屏纸色界面屏蔽底层隐私阅读或隐私书架内容直到解锁或主动退回普通书架。 |
 | `document_search_controller.dart` | 文档搜索会话控制器。串行化耗时搜索并只发布当前查询的结果，提交期间的新提交替换待处理项；对外暴露结果、进行中、已搜索与失败四种状态。 |
+| `reader_auto_scroll_controller.dart` | 免手自动滚屏与定时翻页控制器。基于 `Ticker` 实现 `0.5×–3.0×` 连续滚动（`chapter`/`continuous`）与定时翻页（`simulation`），支持触屏即停与 900 ms 宽限自动续滚。 |
+| `reader_jump_history_controller.dart` | 非线性跳转回溯栈控制器。维护有界 12 步返回栈与 1 步前进重做槽位，支持 9 秒可取消自动隐藏计时器。 |
 | `reader_pagination_controller.dart` | 纯分页数学。把原始滚动范围取整到整视口页高，容差 0.01，供仿真模式滚动位置共用。 |
 | `reader_progress_controller.dart` | 进度写序列化。把异步保存串成队列，保证旧的保存不会越过新的阅读位置落盘，错误经回调上报。 |
 | `reader_search_controller.dart` | 书内搜索会话管理。保证同一时刻只有一个后台搜索会话，切换关键词即释放旧会话。 |
@@ -220,7 +223,11 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `mobi_parser.dart` | Kindle 解析入口，基于纯 Dart `KindleBinaryReader` 解析无 DRM 的 PalmDOC、MOBI 7、AZW 与 AZW3/KF8，提取 EXTH 元数据、剔除样式与脚本标签后复用 `buildBookFromText` 章节规则，DRM 与固定版式显式报错且不写脏书架。 |
 | `mobi/kindle_binary_reader.dart` | 纯 Dart Kindle 容器与压缩引擎。支持 `<264B` 短头、PalmDOC LZ77、HUFF/CDIC 递归解压、多记录 `INDX`/`TAGX`、KF8 `FDST`/`SKEL`/`FRAG` 拼接与 `TEXtREAd`。 |
 | `pdf_import_service.dart` | PDF 导入。校验文件后存入私有 pdf 目录，经渲染网关获取页数；仅权限加密（空用户密码）自动本地解锁，真密码保护时抛出 `PdfPasswordRequiredException` 由上层索取密码；失败清理副本。 |
-| `pdf_renderer_service.dart` | PDF 平台网关。上半部定义 `PdfRendererGateway` 抽象与数据类（搜索结果、大纲项、批注），`PlatformPdfRendererGateway` 注入到阅读页；下半部 `PdfRendererService` 静态封装 `com.readvibe.app/pdf_renderer` 通道的页数、渲染、搜索、大纲、批注、解锁、OCR、单页文字层提取与缓存清理调用。 |
+| `reader_ergonomics_service.dart` | `com.readvibe.app/reader_ergonomics` 通道的可注入 Dart 封装。管理窗口亮度覆写、本机电量查询与音量键翻页流。 |
+| `reading_stats_service.dart` | 纯本地离线阅读习惯统计与前台会话计时器（`ReadingStatsService`、`ReadingSessionTracker`）。维护 90 天按日阅读秒数、单书与累计时长、连续天数计算、闲置/切后台暂停落盘及定时歇眼提醒。 |
+| `text_polish_service.dart` | 本地非破坏性阅读净化引擎（`TextPolishConfig`、`TextReplaceRule`、`TextPolishService`）。在渲染时内存执行广告/网址行过滤、多余空行规整、中文半角标点修正与普通/正则替换屏蔽，绝不改写原始文件。 |
+| `pdf_comfort_prefs.dart` | 按书持久化 PDF 自动裁白边与连续纵向滚动偏好的轻量存储服务。 |
+| `pdf_renderer_service.dart` | PDF 平台网关。定义 `PdfRendererGateway`、`PdfContentBoundsGateway` 抽象与数据类（搜索结果、大纲项、批注、正文边界），`PlatformPdfRendererGateway` 注入到阅读页；`PdfRendererService` 静态封装 `com.readvibe.app/pdf_renderer` 通道的全部渲染、区域切片、内容边界探测、搜索、大纲、批注、解锁、OCR、单页文字层提取与缓存清理调用。 |
 | `txt_parser.dart` | TXT 解析与章节识别。探测 UTF-8/UTF-16/Windows-1252/GBK/Big5 编码（含 ASCII 占比护栏、拉丁可读性评分与繁体章节规则）；2KB 分片安全解码 Big5；以句读等散文特征排除伪标题；`buildBookFromText` 供 DOC/DOCX、Kindle 复用；`upgradeLegacyTxtBook` 用旧版本号驱动重解析。 |
 | `word_parser.dart` | Word 文档导入。DOCX 经 `_rels/.rels` 主文档发现、`InputFileStream` 按需读包、`styles.xml`（含 `outlineLvl`）与 `endnotes.xml` 解析，跳过修订/隐藏域并去重 `mc:AlternateContent`，提取多嵌套与内容控件表格；旧版 `.doc`（含 RTF/MHTML/Word6 兼容）委托 Apache POI 在 Android 后台提取纯文本，`PK` 误命名 `.doc` 自动切回 DOCX。 |
 | `word_count_service.dart` | 字数统计服务。按 Unicode scalar 计数（代理对不重复计，排除空白），isolate 后台执行；结果按 `书ID:大小:解析版本:章节数` 缓存并去重在途请求，编辑章后以代数失效；含千分位格式的全文与逐章展示函数。 |
@@ -239,7 +246,8 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 
 | 文件 | 作用 |
 |---|---|
-| `app_theme.dart` | 全局设计系统。定义暖米色调色板常量、阅读主题色 `ReaderThemeColors`（背景/正文/次级/头部/边框/强调；浅色、暖色、深色与 OLED 纯黑四套，跟随系统时在暖色与深色之间选择）、`getReaderTheme`（系统主题解析）、`systemUiOverlayStyle`（透明状态栏与导航栏，按背景亮度选择图标亮度），以及接入 `AppButtonStyles`、禁用 Material 水波纹的完整亮/暗两套 `ThemeData`。 |
+| `app_theme.dart` | 全局设计系统。定义暖米色调色板常量、阅读主题色 `ReaderThemeColors`（浅色、暖色、豆沙绿、深色、墨蓝与 OLED 纯黑六套具体主题，跟随系统时在暖色与深色之间选择）、`getReaderTheme`、`systemUiOverlayStyle`，以及接入 `AppButtonStyles`、禁用 Material 水波纹的完整亮/暗两套 `ThemeData`。 |
+| `reader_comfort_palettes.dart` | 护眼纸面拓展调色板（`kSageReaderColors` 豆沙绿、`kMidnightReaderColors` 墨蓝）与 WCAG 2.1 AA/AAA 对比度审计工具函数。 |
 | `app_button_styles.dart` | 全应用按钮样式与弹性动效中心。统一输出 `FilledButton`、`ElevatedButton`、`OutlinedButton`、`TextButton`、`IconButton`、`SegmentedButton`、`Chip`、`Switch` 与 `Checkbox` 主题及覆盖样式，通过 `backgroundBuilder` 渲染 `_TactileButtonChrome` 实现全按钮（胶囊背景、描边、微光渐变与前景文字图标）整体弹性下压（含 55ms 保底按压脉冲与弹簧回弹），全局彻底消除黑色水波纹闪烁。 |
 | `app_motion.dart` | 动效令牌、物理弹簧预设与开书过渡。除既有时间/曲线令牌与 `buildFadeScaleRoute` 三阶段开页路由外，新增统一弹簧处方 `AppSpring`（`snappy` / `bouncy` / `fluid` / `gentle`）与基于真实 `SpringSimulation` 求值的 `AppSpringCurve`，让隐式动画与路由转场均可复用原生弹簧物理阻尼。 |
 | `app_overlay_theme.dart` | 阅读主题下的界面覆盖层。`AppOverlayTheme` 依据 `ReaderThemeColors` 现场派生整套主题（通过 `AppButtonStyles` 统管全套按钮、分段控件、Chip、Switch、Checkbox，及输入框、对话框、抽屉、菜单、Tooltip、滑条、ListTile），全局置为 `NoSplash` 与全透明覆盖层，保证任何页面上浮出的控件与当前阅读纸色一致且点击不黑闪。 |
@@ -271,9 +279,15 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 | `reader_selection_toolbar.dart` | 自绘选区悬浮工具栏。支持弹簧锚点弹出与选区拖拽平滑跟随、五色荧光按压回弹、四类划线样式弹簧滑动指示胶囊、写笔记、金句卡、复制、翻译、搜索、分享与全选。 |
 | `pdf_page_text_sheet.dart` | PDF 单页文字面板。把文字层或 OCR 结果放入可选区面板，除复制、分享与系统文字动作外新增直达“写笔记”。 |
 | `book_search_sheet.dart` | 书内搜索面板。泛型绑定 `SearchMatch`，防重复提交与过期回包（串号丢弃）；按命中区间绘制加粗高亮片段；结果为空、尚未搜索或出错分态展示，达上限提示缩小关键词。 |
-| `reader_settings_sheet.dart` | 阅读设置面板。字号、行高、字体（组合 `FontSettingsSection`）、粗细、页边距、段距、阅读模式与翻页效果、主题全部接入统一的弹簧物理 `AppSegmentedControl`（强调色滑块变体），每项标题右侧附实时滚动读数 `AnimatedRollingText`；`_RollingModeDescription` 用于阅读模式说明的上下滚动切换；仿真模式经 `AppReveal` 平滑展开翻页效果选项。 |
-| `font_settings_section.dart` | 字体选择区。基于 `AppSegmentedControl` 的系统/宋体/楷体/导入四选一弹簧滑块加导入按钮，导入槽副标题显示字体名并在无导入字体时禁用。 |
-| `global_settings_sheet.dart` | 全局设置侧栏（书架左上角打开），根部使用带圆角与底色的 `Material` 并接入 `AppSwitchTile` 液态开关。集中隐私书架入口、“阅读恢复”冷启动开关、“读书笔记/隐私笔记本”入口（`onOpenNotes`）、“数据安全与备份”入口（`onOpenBackup`）、字体区、外部应用默认项清除、自动检查更新开关、手动检查更新入口、存储空间区与开源许可页入口；版本号由书架层传入。同文件的 `StorageUsageSection` 自行异步统计并展示分类占用，提供清理缓存与重新统计；`formatStorageBytes` 负责字节展示。 |
+| `reader_settings_sheet.dart` | 紧凑三栏阅读设置底栏（排版/翻页/护眼，上限 58% 屏高保留正文预览）。整合四档舒适预设、字号/行高步进与快选、行内字体区、排版净化入口、单手翻页手感、音量键翻页、左边缘调亮、自动滚屏入口、七色纸面主题横向色块、亮度滑轨、深夜压暗、暖光滤镜、底部微状态栏与歇眼提醒。 |
+| `font_settings_section.dart` | 精简字体选择区。基于 `AppSegmentedControl` 的系统/宋体/楷体/导入四选一弹簧滑块，行内提供 `+ 导入` / `更换` 胶囊触发本地字体导入。 |
+| `global_settings_sheet.dart` | 全局设置侧栏（书架左上角打开）。顶部展示纯本地“阅读时光”摘要卡片，“阅读体验”收纳书架续读头卡与冷启动恢复开关，整合隐私书架、读书笔记、数据安全与备份、字体区、折叠式 `StorageUsageSection`、外部应用重置、更新与开源许可。 |
+| `shelf_continue_card.dart` | 书架顶部“继续阅读”编排头卡。展示最近阅读书籍微型封面、进度条、今日阅读时长徽标、一键“继续”胶囊与关闭隐藏按钮。 |
+| `reader_status_footer.dart` | 沉浸阅读底部微状态栏。以 10.5sp 等宽数字安静展示章节/页码进度、按分钟对齐时钟及矢量微电量图标（零指针拦截）。 |
+| `reader_auto_scroll_bar.dart` | 自动滚屏弹簧悬浮胶囊控制栏。提供加减速、速度读数（轻触重置 1.0×）、暂停/继续与关闭，零毛玻璃。 |
+| `reader_brightness_overlay.dart` | 零 `saveLayer` / 零模糊的 `ReaderEyeShieldOverlay`（单通道预合成深夜压暗与暖光护眼滤镜）及左边缘调亮瞬态胶囊 `ReaderBrightnessHud`。 |
+| `reader_jump_back_pill.dart` | 非线性跳转后浮现的弹簧返回/前进重做胶囊，自动避让底栏与状态条。 |
+| `text_polish_sheet.dart` | 本地非破坏性「阅读净化与排版清洗」底栏。管理广告过滤、空行规整、中文标点修正与自定义普通/正则替换屏蔽规则。 |
 | `library_backup_sheet.dart` | 便携压缩包 (`.zip`) 导出与非破坏性合并恢复交互面板。 |
 | `data_safety_sheet.dart` | 数据安全与备份统一面板。以平滑分段页签整合“防卸载守护目录”（支持系统 SAF 直达 `Documents` 与“应用内自选目录（高级）”双绑定模式、状态看板、配额选择、增量同步、核验清理、解绑清空与一键恢复）与“便携压缩包 (.zip)”。 |
 | `vault_directory_picker_sheet.dart` | 主题化应用内守护目录浏览器（高级模式）。按需引导开启“管理所有文件”权限，提供 `Documents` / `Download` / 内部存储快捷跳转、面包含已有 `ReadVibe_Vault` 备份徽标、安全新建子文件夹及一键选中绑定。 |
@@ -342,7 +356,7 @@ docs/、design/、assets/  文档、图标源文件与静态资源
 
 ## 命名与协作速查
 
-- **协议通道**：`com.readvibe.app/` 前缀下的 `incoming_file`、`book_picker`、`system_text_actions`、`document_parser`、`app_update`、`book_export`、`pdf_renderer`、`biometric`、`motion`、`storage_vault` 分别承载平台能力；`reader_window` 由阅读窗口协调器访问。
+- **协议通道**：`com.readvibe.app/` 前缀下的 `incoming_file`、`book_picker`、`system_text_actions`、`document_parser`、`app_update`、`book_export`、`pdf_renderer`、`biometric`、`motion`、`storage_vault`、`reader_ergonomics` 分别承载平台能力；`reader_window` 由阅读窗口协调器访问。
 - **文档级不变量**：正文与解析全部本地执行；章节编辑只改私有副本；导出位置由用户经系统界面选择；签名材料不入库。
 - **worker 闭包**：交给 `Isolate.run` 的闭包一律写在顶层或类级函数里，参数只收可传递的值。写在方法体内会与该方法的捕获上下文共用，凡是那里放着的回调、Future、Timer 或界面状态都会被一起发送，AOT 正式包因此抛 `Illegal argument in isolate message`，且只在真机或模拟器的 release 构建上暴露。
 - **版本约定**：当前公开版本系列为 `0.8.X`，Android 内部构建号同步递增，唯一来源为 `pubspec.yaml`；release 构建缺 `key.properties` 即失败。
